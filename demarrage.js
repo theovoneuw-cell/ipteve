@@ -1,0 +1,107 @@
+'use strict';
+/* Connexion et démarrage. */
+
+function montrerConnexion(garde, texte) {
+  $('#app').hidden = true;
+  const c = $('#connexion'), f = $('#formulaire');
+  c.hidden = false;
+  if (garde) { f.server.value = garde.server || ''; f.user.value = garde.user || ''; f.pass.value = garde.pass || ''; }
+  $('#erreur').textContent = texte || '';
+  // L'appli posée sur l'écran d'accueil a sa propre mémoire : se connecter dans Safari ne servirait à rien.
+  $('#installer').hidden = Boolean(navigator.standalone) || matchMedia('(display-mode: standalone)').matches;
+}
+
+// Nouvelle version en ligne : on la prend au lancement ou au retour dans l'appli, jamais pendant une lecture ou un téléchargement.
+let verifieA = 0;
+async function verifierVersion() {
+  if (Date.now() - verifieA < 600000) return;
+  verifieA = Date.now();
+  try {
+    const { v } = await (await fetch('version.json', { cache: 'no-store' })).json();
+    if (!v || String(v) === VERSION || Lecteur.actif || Telechargements.cours || sessionStorage.getItem('version') === String(v)) return;
+    sessionStorage.setItem('version', String(v)); // une seule tentative par version
+    await fetch('./', { cache: 'reload' });
+    location.reload();
+  } catch {}
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) verifierVersion(); });
+verifierVersion();
+function entrer() {
+  $('#connexion').hidden = true;
+  $('#app').hidden = false;
+  loadFavs();
+  const o = store.get('onglet', 'vod');
+  Nav.ouvrir(ORDRE.includes(o) ? o : 'vod');
+  Relais.ecouter();
+  Telechargements.reprendre();
+}
+function deconnecter() {
+  const p = S.profile;
+  Lecteur.fermer();
+  Telechargements.arreter();
+  Relais.couper();
+  Nav.vider();
+  viderCatalogue();
+  Catalogue.oublier();
+  store.del('profil');
+  montrerConnexion({ server: p.server, user: p.user });
+}
+
+const formulaire = $('#formulaire');
+// Collage d'un lien M3U complet : l'adresse, l'identifiant et le mot de passe se remplissent d'un coup.
+formulaire.server.addEventListener('input', (e) => {
+  const a = lireAdresse(e.target.value);
+  if (a.user && a.pass) { formulaire.user.value = a.user; formulaire.pass.value = a.pass; e.target.value = a.server; formulaire.pass.blur(); e.target.blur(); }
+});
+$('#voir-mdp').addEventListener('click', (e) => { const i = formulaire.pass, on = i.type === 'password'; i.type = on ? 'text' : 'password'; e.target.textContent = on ? 'Masquer' : 'Afficher'; });
+formulaire.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const profil = { server: lireAdresse(formulaire.server.value).server, user: formulaire.user.value.trim(), pass: formulaire.pass.value.trim() };
+  const b = formulaire.querySelector('.cta');
+  if (document.activeElement) document.activeElement.blur();
+  b.disabled = true; b.textContent = 'Connexion…';
+  $('#erreur').textContent = '';
+  try {
+    await connect(profil);
+    store.set('profil', profil);
+    entrer();
+  } catch (err) {
+    $('#erreur').textContent = err.message === 'auth' || err.code ? 'Le serveur refuse cet identifiant ou ce mot de passe.'
+      : location.protocol === 'https:' && profil.server.startsWith('http:') ? 'Ouvrez cette page avec une adresse en http:// : en https, l’iPhone bloque votre fournisseur.'
+      : 'Serveur injoignable. Vérifiez l’adresse et le port.';
+  } finally { b.disabled = false; b.textContent = 'Se connecter'; }
+});
+
+// Vérifie un par un les points dont dépend la lecture, pour savoir lequel manque.
+async function diagnostic(dire) {
+  const ui = await slots();
+  dire(ui ? `Compte reconnu, ${ui.active} écran sur ${ui.max || '?'} utilisé.` : 'Le serveur ne répond pas.', Boolean(ui));
+  if (!ui) return;
+  dire(MS ? 'Lecteur vidéo de l’iPhone disponible.' : 'Cet iPhone ne propose pas le lecteur nécessaire : il faut iOS 17.1 ou plus.', Boolean(MS));
+  dire(sait('video/mp4; codecs="hvc1.2.4.L153.90"') ? 'Films 4K lisibles.' : 'Films 4K non lisibles sur cet appareil.', sait('video/mp4; codecs="hvc1.2.4.L153.90"'));
+  const base = await new Promise((ok) => { try { const r = indexedDB.open('ipteve-essai'); r.onsuccess = () => { r.result.close(); indexedDB.deleteDatabase('ipteve-essai'); ok(true); }; r.onerror = () => ok(false); } catch { ok(false); } });
+  dire(base ? 'Mémoire de l’iPhone disponible.' : 'L’iPhone refuse de garder des fichiers (navigation privée ?).', base);
+  if (Lecteur.actif || Telechargements.cours) return;
+  await loadMode('vod').catch(() => {});
+  const g = S.byId.vod && S.byId.vod.values().next().value, v = g && g.v[0];
+  if (!v) { dire('Aucun film dans le catalogue pour essayer.', false); return; }
+  const c = new AbortController(), t = setTimeout(() => c.abort(), 15000);
+  try {
+    const r = await fetch(streamUrl('movie', v.id, v.ext), { headers: { Range: 'bytes=1048576-' }, signal: c.signal, cache: 'no-store', credentials: 'omit' });
+    if (r.ok) { const l = r.body.getReader(), x = await l.read(); dire(x.value && x.value.length ? 'Un film répond.' : 'Le film répond, mais vide.', Boolean(x.value && x.value.length)); dire(r.status === 206 ? 'Reprise en cours de film possible.' : 'Le serveur ne permet pas de sauter dans un film.', r.status === 206); }
+    else dire(REFUSE.has(r.status) ? `Abonnement déjà utilisé ailleurs (code ${r.status}).` : `Le film est refusé (code ${r.status}).`, false);
+  } catch { dire('Le film ne répond pas.', false); }
+  clearTimeout(t); c.abort();
+}
+
+document.addEventListener('touchstart', () => {}, { passive: true }); // sans cet abonné, Safari n'applique pas :active
+(async () => {
+  const garde = store.get('profil', null);
+  if (!garde) { montrerConnexion(); return; }
+  // On entre tout de suite avec le catalogue gardé ; le compte est vérifié en coulisse.
+  S.profile = garde;
+  entrer();
+  try { await connect(garde); } catch (err) {
+    if (err.message === 'auth') { deconnecter(); montrerConnexion(garde, 'Le serveur refuse cet identifiant ou ce mot de passe.'); }
+  }
+})();
