@@ -478,7 +478,7 @@ L.entrer = (o) => {
   L.bPistes.hidden = true;
   L.bPip.hidden = !(video.webkitSupportsPresentationMode && video.webkitSupportsPresentationMode('picture-in-picture'));
   L.el.classList.remove('joue');
-  if (!dedans) { L.debout = false; L.plein = false; L.el.hidden = false; anime(L.el, [{ opacity: 0 }, { opacity: 1 }], { duration: 220 }); }
+  if (!dedans) { L.debout = false; L.plein = false; L.el.hidden = false; fini(anime(L.el, [{ opacity: 0 }, { opacity: 1 }], { duration: 220 })).then(() => racine.classList.toggle('film', Boolean(L.o))); } else racine.classList.add('film');
   L.poserForme();
   L.montrer(true);
   if (navigator.mediaSession) {
@@ -534,6 +534,7 @@ const Lecteur = {
     Relais.rendre();
     Telechargements.reprendre();
     if (Nav.page && Nav.page.entrer) Nav.page.entrer();
+    racine.classList.remove('film');
     await fini(anime(L.el, [{ opacity: 1 }, { opacity: 0 }], { duration: 180 }));
     if (!L.o) L.el.hidden = true;
   },

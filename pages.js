@@ -10,9 +10,9 @@ const NOMS = { vod: 'Films', series: 'Séries', live: 'Télé', chercher: 'Reche
 
 const ORDRE = ['vod', 'series', 'live', 'chercher'];
 const Nav = {
-  onglet: '', piles: {}, boites: {}, occupe: false, vise: -1,
-  get pile() { return this.piles[this.onglet]; },
-  get page() { const p = this.pile; return p && p[p.length - 1]; },
+  onglet: '', piles: {}, boites: {}, occupe: '', suivant: null, marque: -1, // occupe : 'ouvre' ou 'ferme' pendant une animation
+  get pile() { return this.piles[this.onglet] || []; },
+  get page() { const p = this.pile; return p[p.length - 1]; },
   racine: { vod: () => pageAccueil('vod'), series: () => pageAccueil('series'), live: () => pageTele(), chercher: () => pageRecherche() },
 
   // Les quatre rubriques sont côte à côte : on passe de l'une à l'autre en glissant, avec l'inertie du téléphone.
@@ -21,11 +21,12 @@ const Nav = {
       const boite = this.boites[o] = h('div', { class: 'boite' }, bordRetour(o)), p = this.racine[o]();
       this.piles[o] = [p];
       boite.append(p.el);
-      vues.append(boite);
+      vues.append(h('div', { class: 'case' }, boite));
     }
     this.onglet = onglet;
     vues.scrollLeft = ORDRE.indexOf(onglet) * vues.clientWidth;
     this.marquer(ORDRE.indexOf(onglet));
+    glisserGalet(ORDRE.indexOf(onglet));
     this.page.entrer();
     this.prechauffer();
   },
@@ -40,11 +41,10 @@ const Nav = {
       if (o !== this.onglet && this.piles[o].length === 1) this.piles[o][0].entrer();
     }
   },
-  marquer(i) { [...$('#onglets').children].forEach((b, k) => b.setAttribute('aria-current', k === i ? 'page' : 'false')); },
+  marquer(i) { if (i === this.marque) return; this.marque = i; $('#onglets').querySelectorAll('button').forEach((b, k) => b.setAttribute('aria-current', k === i ? 'page' : 'false')); },
   // Le glissement s'est posé sur une rubrique.
   poser() {
     const i = Math.round(vues.scrollLeft / Math.max(1, vues.clientWidth)), o = ORDRE[i];
-    this.vise = -1;
     this.marquer(i);
     if (o !== this.onglet) {
       if (document.activeElement) document.activeElement.blur();
@@ -57,71 +57,97 @@ const Nav = {
   // Sur une fiche ou une grille, le glissement horizontal est réservé au retour.
   figer() { vues.classList.toggle('fige', this.pile.length > 1); },
 
+  // Un appui fait pendant une animation n'est pas perdu : il est joué juste après. Un double appui, lui, ne compte qu'une fois.
+  libre() { this.occupe = ''; const f = this.suivant; this.suivant = null; if (f) f(); },
+
   aller(onglet) {
-    if (this.occupe) return;
-    const i = ORDRE.indexOf(onglet);
-    if (onglet === this.onglet && this.vise < 0) { // deuxième appui : retour au début, puis en haut
+    if (this.occupe) { this.suivant = () => this.aller(onglet); return; }
+    const i = ORDRE.indexOf(onglet), x0 = vues.scrollLeft / Math.max(1, vues.clientWidth);
+    if (onglet === this.onglet && Math.abs(x0 - i) < 0.02) { // deuxième appui : retour au début, puis en haut
       const p = this.pile;
       if (p.length > 1) { while (p.length > 2) this.jeter(p.splice(p.length - 2, 1)[0]); this.revenir(); } else if (p[0].deuxieme) p[0].deuxieme(); else p[0].el.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
-    this.vise = i;
-    this.marquer(i);
+    // D'un appui, une rubrique se fond dans l'autre ; du doigt, elle glisse. Dans les deux cas la pastille du menu fait le chemin.
+    const avant = this.boites[ORDRE[Math.round(x0)]], ecart = `translateX(${(i - Math.round(x0)) * 100}%)`;
     vues.classList.remove('fige');
-    vues.scrollTo({ left: i * vues.clientWidth, behavior: calme.matches ? 'instant' : 'smooth' });
+    vues.scrollTo({ left: i * vues.clientWidth, behavior: 'instant' });
+    this.poser();
+    glisserGalet(i, x0);
+    if (avant === this.boites[onglet] || calme.matches) return;
+    for (const a of avant.getAnimations()) a.cancel();
+    avant.style.zIndex = '3';
+    anime(avant, [{ transform: ecart, opacity: 1 }, { transform: ecart, opacity: 0 }], { duration: 260, easing: 'ease-out' }).finished.catch(() => {}).then(() => { avant.style.zIndex = ''; });
   },
 
   async pousser(page, depuis) {
-    if (this.occupe) return;
+    if (this.occupe) { if (this.occupe === 'ferme') this.suivant = () => this.pousser(page, depuis); return; }
     // Appui pendant le glissement entre deux rubriques : on le termine d'abord, net.
-    const i = this.vise >= 0 ? this.vise : Math.round(vues.scrollLeft / Math.max(1, vues.clientWidth)), x = i * vues.clientWidth;
+    const i = Math.round(vues.scrollLeft / Math.max(1, vues.clientWidth)), x = i * vues.clientWidth;
     if (Math.abs(vues.scrollLeft - x) > 1) vues.scrollTo({ left: x, behavior: 'instant' });
     if (ORDRE[i] !== this.onglet) this.poser();
-    this.occupe = true;
+    this.occupe = 'ouvre';
     if (document.activeElement) document.activeElement.blur();
     const sous = this.page, boite = this.boites[this.onglet];
     this.pile.push(page);
-    boite.append(page.el);
+    page.ombre = h('div', { class: 'ombre' });
+    boite.append(page.ombre, page.el);
     this.figer();
     boite.classList.add('empile');
     const vol = depuis && page.zoom ? page.zoom(depuis) : null;
-    if (vol) await vol; else {
-      const a = anime(page.el, [{ transform: 'translateX(100%)' }, { transform: 'none' }], { duration: 400, easing: GLISSE });
-      anime(sous.el, [{ transform: 'none' }, { transform: 'translateX(-26%)' }], { duration: 400, easing: GLISSE });
+    if (vol) { anime(page.ombre, [{ opacity: 0 }, { opacity: 1 }], { duration: 300 }); await vol; } else {
+      const a = anime(page.el, [{ transform: 'translateX(100%)' }, { transform: 'none' }], { duration: 420, easing: GLISSE });
+      anime(page.ombre, [{ opacity: 0 }, { opacity: 1 }], { duration: 420, easing: GLISSE });
+      anime(sous.el, [{ transform: 'none' }, { transform: 'translateX(-26%)' }], { duration: 420, easing: GLISSE });
       await fini(a);
     }
-    sous.el.hidden = true;
-    this.occupe = false;
+    this.ranger();
     if (page.posee) page.posee();
+    this.libre();
   },
+  // La page juste dessous reste prête : la redessiner au retour coûterait une demi-seconde. Les autres sont retirées de l'écran.
+  ranger() { const p = this.pile, n = p.length; p.forEach((x, i) => { x.el.hidden = i < n - 2; x.el.toggleAttribute('aria-hidden', false); if (i < n - 1) x.el.setAttribute('aria-hidden', 'true'); }); },
 
   async revenir(deja = 0) {
+    if (this.occupe === 'ouvre') this.suivant = () => this.revenir();
     if (this.occupe || this.pile.length < 2) return;
-    this.occupe = true;
+    this.occupe = 'ferme';
     const page = this.pile.pop(), sous = this.page, boite = this.boites[this.onglet];
     sous.el.hidden = false;
     if (sous.entrer) sous.entrer();
-    const reste = Math.max(160, 340 * (1 - deja));
+    const reste = Math.max(160, 360 * (1 - deja));
     anime(sous.el, [{ transform: `translateX(${-26 * (1 - deja)}%)` }, { transform: 'none' }], { duration: reste, easing: GLISSE });
+    anime(page.ombre, [{ opacity: 1 - deja }, { opacity: 0 }], { duration: reste, easing: GLISSE, fill: 'forwards' });
     await fini(anime(page.el, [{ transform: `translateX(${deja * 100}%)` }, { transform: 'translateX(100%)' }], { duration: reste, easing: GLISSE, fill: 'forwards' }));
     this.jeter(page);
+    this.ranger();
     boite.classList.toggle('empile', this.pile.length > 1);
     this.figer();
-    this.occupe = false;
+    this.libre();
   },
-  jeter(page) { if (page.partir) page.partir(); page.el.remove(); },
-  vider() { this.tour = {}; for (const p of Object.values(this.piles)) for (const x of p) this.jeter(x); vues.replaceChildren(); this.piles = {}; this.boites = {}; this.onglet = ''; this.occupe = false; this.vise = -1; },
+  jeter(page) { if (page.partir) page.partir(); if (page.ombre) page.ombre.remove(); page.el.remove(); },
+  vider() { this.tour = {}; for (const p of Object.values(this.piles)) for (const x of p) this.jeter(x); vues.replaceChildren(); this.piles = {}; this.boites = {}; this.onglet = ''; this.occupe = ''; this.suivant = null; this.marque = -1; },
 };
+// La pastille de verre du menu suit le doigt pendant qu'on glisse d'une rubrique à l'autre.
+const galet = $('#onglets .galet');
+function glisserGalet(i, depuis) {
+  galet.style.transform = `translateX(${i * 100}%)`;
+  if (depuis == null || Math.abs(depuis - i) < 0.02) return;
+  const loin = Math.min(1.16, 1 + Math.abs(i - depuis) * 0.07);
+  anime(galet, [{ transform: `translateX(${depuis * 100}%)` }, { transform: `translateX(${(depuis + (i - depuis) * 0.62) * 100}%) scale(${loin}, ${2 - loin})`, offset: 0.36 }, { transform: `translateX(${i * 100}%)` }], { duration: 440, easing: 'ease-out' });
+}
 $('#onglets').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) Nav.aller(b.dataset.onglet); });
 let poseTimer = 0;
 vues.addEventListener('scroll', (e) => {
   if (e.target !== vues || !Nav.onglet) return;
-  if (Nav.vise < 0) Nav.marquer(Math.round(vues.scrollLeft / Math.max(1, vues.clientWidth)));
+  const x = vues.scrollLeft / Math.max(1, vues.clientWidth);
+  Nav.marquer(Math.round(x));
+  glisserGalet(borne(x, 0, ORDRE.length - 1));
   clearTimeout(poseTimer);
   poseTimer = setTimeout(() => Nav.poser(), 110);
 }, { passive: true });
 // Téléphone tourné : on reste sur la même rubrique.
-new ResizeObserver(() => { if (Nav.onglet) vues.scrollLeft = ORDRE.indexOf(Nav.onglet) * vues.clientWidth; }).observe(vues);
+new ResizeObserver(() => { if (Nav.onglet) { vues.scrollLeft = ORDRE.indexOf(Nav.onglet) * vues.clientWidth; glisserGalet(ORDRE.indexOf(Nav.onglet)); } }).observe(vues);
 
 // Bord gauche : on tire la page avec le doigt pour revenir, comme partout sur iPhone.
 function bordRetour(onglet) {
@@ -140,14 +166,16 @@ function bordRetour(onglet) {
     dx = Math.max(0, e.clientX - x0);
     page.el.style.transform = `translateX(${dx}px)`;
     sous.el.style.transform = `translateX(${-26 * (1 - dx / innerWidth)}%)`;
+    page.ombre.style.opacity = String(1 - dx / innerWidth);
   });
   const fin = (e) => {
     if (!page) return;
     const p = page, s = sous, part = dx / innerWidth, vite = dx / Math.max(1, e.timeStamp - t0);
     page = null;
-    p.el.style.transform = s.el.style.transform = '';
+    p.el.style.transform = s.el.style.transform = p.ombre.style.opacity = '';
     if (e.type !== 'pointercancel' && (part > 0.4 || (vite > 0.45 && dx > 20))) { Nav.revenir(part); return; }
-    anime(p.el, [{ transform: `translateX(${dx}px)` }, { transform: 'none' }], { duration: 220 }).onfinish = () => { if (Nav.page === p) s.el.hidden = true; };
+    anime(p.el, [{ transform: `translateX(${dx}px)` }, { transform: 'none' }], { duration: 220 });
+    anime(s.el, [{ transform: `translateX(${-26 * (1 - part)}%)` }, { transform: 'none' }], { duration: 220 });
   };
   bord.addEventListener('pointerup', fin);
   bord.addEventListener('pointercancel', fin);
@@ -160,8 +188,10 @@ const retour = () => h('button', { class: 'rond retour', 'aria-label': 'Retour',
 const boutonCompte = () => h('button', { class: 'rond', 'aria-label': 'Mon compte', onclick: () => Nav.pousser(pageCompte()) }, svg(ICO.compte));
 const boutonsHaut = () => h('div', { class: 'duo' }, h('button', { class: 'rond', 'aria-label': 'Téléchargements', onclick: () => Nav.pousser(pageTelechargements()) }, svg(ICO.telecharger)), boutonCompte());
 // En-tête posé sur l'image : il prend un fond plein dès que l'image est passée.
+const toise = h('i', { style: 'position:absolute;visibility:hidden;width:0;height:var(--tete)', 'aria-hidden': 'true' });
+document.body.append(toise);
 function surveillerTete(el, tete, repere) {
-  const io = new IntersectionObserver(([x]) => tete.classList.toggle('pleine', !x.isIntersecting), { root: el, rootMargin: '-96px 0px 0px 0px' });
+  const io = new IntersectionObserver(([x]) => tete.classList.toggle('pleine', !x.isIntersecting), { root: el, rootMargin: `-${Math.max(40, Math.round(toise.offsetHeight || 60) - 14)}px 0px 0px 0px` });
   io.observe(repere);
   return io;
 }
@@ -178,13 +208,16 @@ function boutonListe(g, quand) {
   const peindre = () => { const on = inList(g); b.classList.toggle('on', on); b.setAttribute('aria-label', on ? 'Retirer de ma liste' : 'Ajouter à ma liste'); b.setAttribute('aria-pressed', String(on)); };
   peindre();
   b.addEventListener('click', () => { const on = basculerListe(g); peindre(); toast(on ? 'Ajouté à votre liste.' : 'Retiré de votre liste.'); if (quand) quand(); });
+  b.peindre = peindre;
   return b;
 }
 
-const carteDe = new WeakMap();
+const carteDe = new WeakMap(), abandons = new WeakMap();
+const abandonner = (cartes) => { for (const c of cartes) { const f = abandons.get(c); if (f) f(); } };
 function carte(g, { bande } = {}) {
-  const tuile = h('span', { class: 'tuile' }, h('span', { class: 'epele' }, g.name));
-  picture(tuile, g.icon, 'w342');
+  // Le moins d'éléments possible : iOS repasse chaque calque en revue à chaque cran de défilement.
+  const tuile = h('span', { class: bande ? 'tuile entame' : 'tuile', 'data-nom': g.name });
+  const abandon = affiche(tuile, g.icon, 'w342');
   let sous = [g.year, g.seul].filter(Boolean).join(', ');
   if (bande) {
     let part = 0;
@@ -192,23 +225,51 @@ function carte(g, { bande } = {}) {
     else { const l = lastSeen(g); if (l) { sous = l.label || ''; const p = progress.get('ep:' + l.ep); part = p && p.d ? p.t / p.d : 0; } }
     tuile.append(h('span', { class: 'jauge' }, h('i', { style: `transform:scaleX(${Math.min(1, part)})` })));
   }
-  const b = h('button', { class: 'carte', 'aria-label': [g.name, g.year].filter(Boolean).join(', ') }, tuile, h('b', null, g.name), h('small', null, sous || '\u00a0'));
-  carteDe.set(b, g);
+  const b = h('button', { class: 'carte', 'aria-label': [g.name, g.year].filter(Boolean).join(', ') }, tuile, h('span', { class: 'legende' }, h('b', null, g.name), h('br'), sous || '\u00a0'));
+  carteDe.set(b, g); abandons.set(b, abandon);
   return b;
 }
 // Le doigt se pose : la couleur et la fiche se préparent, elles sont souvent prêtes quand il se lève.
 vues.addEventListener('pointerdown', (e) => { const c = e.target.closest('.carte'), g = c && carteDe.get(c); if (g) Teintes.of(g.icon); }, { passive: true });
-vues.addEventListener('click', (e) => { const c = e.target.closest('.carte'), g = c && carteDe.get(c); if (g) Nav.pousser(pageFiche(g), c.querySelector('.tuile')); });
+// Le catalogue a pu être mis à jour depuis que l'affiche est à l'écran : on ouvre la fiche du titre le plus récent.
+const frais = (g) => (S.byId[g.mode] && S.byId[g.mode].get(g.v[0].id)) || g;
+vues.addEventListener('click', (e) => { const c = e.target.closest('.carte'), g = c && carteDe.get(c); if (g) Nav.pousser(pageFiche(frais(g)), c.querySelector('.tuile')); });
+// Met les éléments voulus dans la boîte sans toucher à ceux qui y sont déjà.
+function accorder(boite, voulus) {
+  const garde = new Set(voulus);
+  for (const x of [...boite.children]) if (!garde.has(x)) x.remove();
+  voulus.forEach((x, i) => { if (boite.children[i] !== x) boite.insertBefore(x, boite.children[i] || null); });
+}
 
-// Affiches suivantes chargées d'avance : les six premières avec la rangée, toutes les autres dès que le doigt s'y pose.
 const devancer = (els) => { for (const c of els) for (const im of c.querySelectorAll('img[loading="lazy"]')) im.loading = 'eager'; };
+// Un rayon ne crée que les affiches visibles et leurs voisines ; la suite arrive pendant qu'on le fait glisser, dans une place déjà réservée.
+// Sorti de l'écran, il est vidé : des centaines d'affiches gardées vivantes feraient saccader le téléphone.
+const PAS = 128; // largeur d'une affiche et de son écart
 function rayon({ titre, ouvrir, items, remplir, bande }) {
   const rangee = h('div', { class: 'rangee' });
-  rangee.addEventListener('pointerdown', () => devancer(rangee.children), { once: true, passive: true });
   const el = h('section', { class: 'rayon' }, h('h2', null, ouvrir ? h('button', { onclick: ouvrir }, h('span', null, titre), svg(ICO.chevron)) : h('span', null, titre)), rangee);
-  el.remplir = () => { if (el.plein) return; el.plein = true; rangee.replaceChildren(...(remplir ? remplir() : items).map((g) => carte(g, { bande }))); devancer([...rangee.children].slice(0, 6)); };
+  let tout = null, vus = 0, x = 0, touche = false;
+  const jusqua = (n) => {
+    n = Math.min(tout.length, n);
+    if (n <= vus) return;
+    const lot = tout.slice(vus, n).map((g) => carte(g, { bande }));
+    rangee.append(...lot);
+    vus = n;
+    const reste = tout.length - vus;
+    rangee.classList.toggle('suite-a-venir', reste > 0);
+    rangee.style.setProperty('--reste', `${reste * PAS - 10}px`);
+  };
+  const voulu = () => Math.ceil((x + innerWidth) / PAS) + (touche ? 6 : 1); // chaque affiche de trop coûte son décodage
+  rangee.addEventListener('pointerdown', () => { if (!touche && el.plein) { touche = true; jusqua(voulu()); } }, { passive: true });
+  rangee.addEventListener('scroll', () => { if (el.plein) { x = rangee.scrollLeft; jusqua(voulu()); } }, { passive: true });
+  el.remplir = () => { if (el.plein) return; el.plein = true; tout = tout || (remplir ? remplir() : items); jusqua(voulu()); if (x) rangee.scrollLeft = x; };
+  el.completer = () => { if (el.plein) jusqua(voulu()); };
+  el.vider = () => { if (!el.plein) return; el.plein = false; touche = false; vus = 0; abandonner(rangee.children); rangee.replaceChildren(); rangee.classList.remove('suite-a-venir'); };
   return el;
 }
+
+// Téléphone tourné : l'écran plus large montre davantage d'affiches.
+addEventListener('resize', () => { for (const r of document.querySelectorAll('.rayon')) if (r.completer) r.completer(); });
 
 // ---------- Feuille qui monte du bas ----------
 
@@ -226,7 +287,7 @@ function feuille(titre, contenu) {
     ferme = true;
     if (document.activeElement) document.activeElement.blur();
     anime(voile, [{ opacity: 1 }, { opacity: 0 }], { duration: 240, fill: 'forwards' });
-    await fini(anime(panneau, [{ transform: `translate${axe}(${dy}px)` }, { transform: `translate${axe}(100%)` }], { duration: 260, easing: GLISSE, fill: 'forwards' }));
+    await fini(anime(panneau, [{ transform: `translate${axe}(${dy}px)` }, { transform: `translate${axe}(calc(100% + 24px))` }], { duration: 260, easing: GLISSE, fill: 'forwards' }));
     el.remove();
   };
   voile.addEventListener('click', () => fermer());
@@ -244,7 +305,7 @@ function feuille(titre, contenu) {
   poignee.addEventListener('pointercancel', fin);
   $('#feuilles').append(el);
   anime(voile, [{ opacity: 0 }, { opacity: 1 }], { duration: 260 });
-  anime(panneau, [{ transform: `translate${axe}(100%)` }, { transform: 'none' }], { duration: 380, easing: GLISSE });
+  anime(panneau, [{ transform: `translate${axe}(calc(100% + 24px))` }, { transform: 'none' }], { duration: 380, easing: GLISSE });
   return fermer;
 }
 
@@ -281,60 +342,80 @@ function pageAccueil(mode) {
   const une = h('div', { class: 'une' }, h('div', { class: 'affichette vide' }));
   const points = h('div', { class: 'points', 'aria-hidden': 'true' });
   const rayons = h('div', { class: 'rayons' });
-  el.append(tete, une, points, rayons);
-  surveillerTete(el, tete, une);
+  const seuil = h('i', { class: 'seuil' }); // l'en-tête se remplit dès que l'image est passée, avant que le titre n'arrive dessous
+  el.append(seuil, tete, une, points, rayons);
+  surveillerTete(el, tete, seuil);
+  el.addEventListener('scroll', () => Affiches.defile(el.scrollTop), { passive: true });
   const page = { el, titre: NOMS[mode], mode };
-  let io = null, donnees = null, reprise = null, signature = '';
+  let io = null, donnees = null, reprise = null, signature = '', rangs = [], uneCle = '';
 
-  const recents = () => ordre(mode, null, 'ajout');
-  const remplirUne = () => {
+  const remplirUne = (recents) => {
     const bons = [], autres = [];
-    for (const g of recents().slice(0, 600)) {
+    for (const g of recents) {
       if (g.adulte || !g.icon) continue;
       if (!g.seul && g.note >= 6) bons.push(g); else if (autres.length < 5) autres.push(g);
       if (bons.length === 6) break;
     }
-    const choix = [...bons, ...autres].slice(0, 6);
+    const choix = [...bons, ...autres].slice(0, 6), cle = choix.map((g) => g.v[0].id + g.icon).join();
+    if (cle === uneCle && uneCle) return; // mêmes films à la une : rien ne bouge
+    const premiere = !uneCle;
+    uneCle = cle;
     une.replaceChildren(...choix.map(affichette));
     devancer(une.children); // les six grandes affiches sont prêtes avant qu'on glisse
     points.replaceChildren(...(choix.length > 1 ? choix.map((_, i) => h('i', { class: i ? null : 'on' })) : []));
-    une.scrollLeft = 0;
+    une.scrollLeft = 0; vue = 0;
+    apparait(une, premiere ? 700 : 500);
+    apparait(points, 700);
   };
-  une.addEventListener('scroll', () => { const k = Math.round(une.scrollLeft / Math.max(1, une.clientWidth)); [...points.children].forEach((p, i) => p.classList.toggle('on', i === k)); teinterPoints(k); }, { passive: true });
-  const teinterPoints = (k) => { const a = une.children[k]; if (a) points.style.setProperty('--teinte', a.style.getPropertyValue('--teinte') || '#1c1c21'); };
+  let vue = 0;
+  une.addEventListener('scroll', () => { const k = Math.round(une.scrollLeft / Math.max(1, une.clientWidth)); if (k === vue) return; vue = k; [...points.children].forEach((p, i) => p.classList.toggle('on', i === k)); }, { passive: true });
 
   function affichette(g) {
     const art = h('span', { class: 'image' }, h('span', { class: 'epele' }, g.name));
     picture(art, g.icon, 'w780', sized(g.icon, 'w500'));
-    const meta = h('p', { class: 'meta' }, metaTextes(g, null).join(' · '));
+    const meta = h('p', { class: 'meta' }, metaTextes(g, null).join(' · ')), lire = h('span'), liste = boutonListe(g);
+    const ouvrir = () => Nav.pousser(pageFiche(frais(g)), art);
     const s = h('article', { class: 'affichette', style: `--teinte:${Teintes.known(g.icon) || '#1c1c21'}` },
-      h('button', { class: 'ouvrir', 'aria-label': `Voir la fiche de ${g.name}`, onclick: () => Nav.pousser(pageFiche(g)) }, art),
+      h('button', { class: 'ouvrir', 'aria-label': `Voir la fiche de ${g.name}`, onclick: ouvrir }, h('span', { class: 'fondu' }, art)),
       h('div', { class: 'socle' }, h('h1', { class: g.name.length > 26 ? 'long' : null }, g.name), meta,
-        h('div', { class: 'actions' }, h('button', { class: 'cta', onclick: () => jouer(g) }, svg(ICO.lire), (g.mode === 'vod' ? started(g) : lastSeen(g)) ? 'Reprendre' : 'Lire'), boutonListe(g), h('button', { class: 'cta douce', onclick: () => Nav.pousser(pageFiche(g)) }, 'Fiche'))));
-    Teintes.of(g.icon).then((c) => { if (c) { s.style.setProperty('--teinte', c); teinterPoints(Math.round(une.scrollLeft / Math.max(1, une.clientWidth))); } });
+        h('div', { class: 'actions' }, h('button', { class: 'cta', onclick: () => jouer(frais(g)) }, svg(ICO.lire), lire), liste, h('button', { class: 'cta douce', onclick: ouvrir }, 'Fiche'))));
+    s.peindre = () => { lire.textContent = (g.mode === 'vod' ? started(g) : lastSeen(g)) ? 'Reprendre' : 'Lire'; liste.peindre(); };
+    s.peindre();
+    Teintes.of(g.icon).then((c) => { if (c) s.style.setProperty('--teinte', c); });
     Infos.of(g.v[0]).then((i) => { meta.textContent = metaTextes(g, i).join(' · '); }).catch(() => {});
     return s;
   }
 
   const remplir = () => {
+    const premiere = !donnees, recents = ordre(mode, null, 'ajout');
     donnees = S.data[mode];
-    remplirUne();
-    const neufs = []; for (const g of recents()) { if (!g.adulte) neufs.push(g); if (neufs.length === 24) break; }
-    const rows = [];
-    if (neufs.length) rows.push(rayon({ titre: mode === 'vod' ? 'Ajoutés récemment' : 'Mises à jour récentes', ouvrir: () => Nav.pousser(pageGrille(mode, 'all')), items: neufs }));
-    for (const c of S.cats[mode]) if (!c.adulte && c.pos.length >= 4) rows.push(rayon({ titre: c.nom, ouvrir: () => Nav.pousser(pageGrille(mode, c.id)), remplir: () => Array.from(c.pos.subarray(0, 24), (i) => donnees[i]) }));
-    if (!rows.length) rows.push(h('p', { class: 'vide-texte' }, mode === 'vod' ? 'Votre abonnement ne propose aucun film.' : 'Votre abonnement ne propose aucune série.'));
-    rayons.replaceChildren(...rows);
+    remplirUne(recents.slice(0, 600));
+    const neufs = []; for (const g of recents) { if (!g.adulte) neufs.push(g); if (neufs.length === 24) break; }
+    const voulus = [];
+    if (neufs.length) voulus.push(['all', mode === 'vod' ? 'Ajoutés récemment' : 'Mises à jour récentes', neufs]);
+    for (const c of S.cats[mode]) if (!c.adulte && c.pos.length >= 4) voulus.push([c.id, c.nom, Array.from(c.pos.subarray(0, 24), (i) => donnees[i])]);
+    // Mise à jour du catalogue : un rayon qui n'a pas changé garde ses affiches, rien ne clignote.
+    const avant = new Map(rangs.map((r) => [r.cle, r]));
+    rangs = voulus.map(([cat, titre, items]) => {
+      const cle = [cat, titre, ...items.map((g) => g.v[0].id + g.icon)].join('|'), deja = avant.get(cle);
+      if (deja) return deja;
+      const r = rayon({ titre, ouvrir: () => Nav.pousser(pageGrille(mode, cat)), items });
+      r.cle = cle;
+      return r;
+    });
+    if (!rangs.length) rayons.replaceChildren(h('p', { class: 'vide-texte' }, mode === 'vod' ? 'Votre abonnement ne propose aucun film.' : 'Votre abonnement ne propose aucune série.'));
+    else accorder(rayons, reprise ? [reprise, ...rangs] : rangs);
     if (io) io.disconnect();
-    io = new IntersectionObserver((es) => { for (const x of es) if (x.isIntersecting) { io.unobserve(x.target); x.target.remplir(); } }, { root: el, rootMargin: '700px 0px' });
-    for (const r of rows) if (r.remplir) io.observe(r);
-    reprise = null; signature = '';
+    // Page cachée sous une autre : on ne touche à rien, elle doit réapparaître telle quelle.
+    io = new IntersectionObserver((es) => { if (el.hidden) return; for (const x of es) if (x.isIntersecting) x.target.remplir(); else x.target.vider(); }, { root: el, rootMargin: '800px 0px' });
+    for (const r of rangs) io.observe(r);
     rayonReprise();
+    if (premiere) monte([...rayons.children].slice(0, 3), { delay: 140, step: 80, y: 18, duration: 520 });
   };
   const rayonReprise = () => {
     if (!donnees) return;
     const items = resumeList(mode).slice(0, 20);
-    const sig = items.map((g) => { const s = mode === 'vod' ? started(g) : lastSeen(g); return g.pos + ':' + (s ? (s.p ? Math.round(s.p.t / 30) : s.ep + Math.round(((progress.get('ep:' + s.ep) || { t: 0 }).t) / 30)) : ''); }).join();
+    const sig = 'r' + items.map((g) => { const s = mode === 'vod' ? started(g) : lastSeen(g); return g.v[0].id + ':' + (s ? (s.p ? Math.round(s.p.t / 30) : s.ep + Math.round(((progress.get('ep:' + s.ep) || { t: 0 }).t) / 30)) : ''); }).join();
     if (sig === signature) return;
     signature = sig;
     if (reprise) { reprise.remove(); reprise = null; }
@@ -350,7 +431,7 @@ function pageAccueil(mode) {
       rayons.replaceChildren(h('div', { class: 'vide-texte' }, h('p', null, 'Le serveur ne répond pas.'), h('button', { class: 'puce', onclick: attendre }, 'Réessayer')));
     } finally { clearInterval(dire); }
   };
-  page.entrer = () => { if (!S.data[mode]) attendre(); else if (donnees !== S.data[mode] && (!donnees || el.scrollTop < 40)) remplir(); else rayonReprise(); };
+  page.entrer = () => { for (const a of une.children) if (a.peindre) a.peindre(); if (!S.data[mode]) attendre(); else if (donnees !== S.data[mode] && (!donnees || el.scrollTop < 40)) remplir(); else rayonReprise(); };
   page.maj = () => { if (!donnees || (Nav.page === page && el.scrollTop < 40) || Nav.page !== page) { if (S.data[mode]) remplir(); } };
   return page;
 }
@@ -372,6 +453,49 @@ async function jouer(g) {
 
 const TRIS = [['ajout', 'Date d’ajout'], ['titre', 'Titre'], ['annee', 'Année'], ['note', 'Note']];
 
+// Grille sans fin : seules les rangées proches de l'écran existent, la hauteur totale est réservée d'avance.
+function grilleVivante(el, grille, faire) {
+  let items = [], cols = 0, pas = 0, a = 0, b = 0;
+  const peindre = (neuf) => {
+    const H = el.clientHeight;
+    if (!H || !cols || !items.length) return;
+    const y = el.scrollTop - grille.offsetTop, rangs = Math.ceil(items.length / cols);
+    const r0 = borne(Math.floor((y - H * 0.8) / pas / 2) * 2, 0, Math.max(0, rangs - 1)), r1 = borne(Math.ceil((y + H * 2.1) / pas / 2) * 2, r0 + 1, rangs);
+    const na = r0 * cols, nb = Math.min(items.length, r1 * cols);
+    if (!neuf && na === a && nb === b) return;
+    const lot = (i, j) => items.slice(i, j).map(faire);
+    if (neuf || na >= b || nb <= a) { abandonner(grille.children); grille.replaceChildren(...lot(na, nb)); }
+    else {
+      const partis = [...grille.children].filter((_, i) => a + i < na || a + i >= nb);
+      abandonner(partis);
+      for (const c of partis) c.remove();
+      if (na < a) grille.prepend(...lot(na, a));
+      if (nb > b) grille.append(...lot(b, nb));
+    }
+    a = na; b = nb;
+    grille.style.paddingTop = `${r0 * pas}px`;
+  };
+  const mesurer = (neuf) => {
+    const st = getComputedStyle(grille), w = grille.clientWidth - parseFloat(st.paddingLeft) - parseFloat(st.paddingRight);
+    if (!(w > 0)) return; // page cachée ou pas encore posée
+    const c = Math.max(1, Math.floor((w + 10) / 114)), l = Math.round((w - 10 * (c - 1)) / c * 1.5) + 41, change = c !== cols || l + 18 !== pas;
+    const rang = pas && change && !neuf ? Math.max(0, el.scrollTop - grille.offsetTop) / pas * cols : 0; // téléphone tourné : on garde les mêmes titres à l'écran
+    cols = c; pas = l + 18;
+    grille.style.gridTemplateColumns = `repeat(${c}, 1fr)`;
+    grille.style.gridAutoRows = `${l}px`;
+    grille.style.height = `${Math.ceil(items.length / c) * pas}px`;
+    if (rang) el.scrollTop = grille.offsetTop + rang / c * pas;
+    peindre(neuf || change);
+  };
+  const ro = new ResizeObserver(() => { if (items.length) mesurer(false); });
+  ro.observe(el);
+  el.addEventListener('scroll', () => { Affiches.defile(el.scrollTop); peindre(false); }, { passive: true });
+  return {
+    remplir(l, vide) { items = l; a = b = 0; if (l.length) mesurer(true); else { grille.removeAttribute('style'); grille.replaceChildren(h('p', { class: 'vide-texte' }, vide)); } },
+    finir() { ro.disconnect(); },
+  };
+}
+
 function pageGrille(mode, cat, donnee) {
   const film = mode === 'vod', perso = cat === 'resume' || cat === 'fav';
   const c = S.cats[mode].find((x) => x.id === cat);
@@ -380,30 +504,26 @@ function pageGrille(mode, cat, donnee) {
   const el = h('section', { class: 'page grille-page', 'aria-label': titre });
   const nombre = h('span'), grand = h('div', { class: 'grand' }, h('h1', null, titre), nombre);
   const tete = h('header', { class: 'tete' }, retour(), h('b', null, titre));
-  const grille = h('div', { class: 'grille' }), bout = h('div', { class: 'bout' });
-  let tri = store.get('tri', 'ajout'), items = [], vus = 0;
+  const grille = h('div', { class: 'grille' }), vivante = grilleVivante(el, grille, (g) => carte(g, { bande: cat === 'resume' }));
+  let tri = store.get('tri', 'ajout'), items = [];
   if (!perso && !donnee) {
     const sel = h('select', { 'aria-label': 'Trier par' }, ...TRIS.map(([k, n]) => h('option', { value: k, selected: k === tri }, n)));
     const nom = h('span', null, TRIS.find(([k]) => k === tri)[1]);
     sel.addEventListener('change', () => { tri = sel.value; store.set('tri', tri); nom.textContent = TRIS.find(([k]) => k === tri)[1]; el.scrollTop = 0; remplir(); });
     tete.append(h('label', { class: 'puce tri' }, nom, svg(ICO.bas), sel));
   }
-  el.append(tete, grand, grille, bout);
+  el.append(tete, grand, grille);
   surveillerTete(el, tete, grand);
-  const suite = () => { if (vus >= items.length) return; grille.append(...items.slice(vus, vus + 48).map((g) => carte(g, { bande: cat === 'resume' }))); vus += 48; };
-  const io = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) { io.unobserve(bout); suite(); if (vus < items.length) io.observe(bout); } }, { root: el, rootMargin: '1200px 0px' });
   const liste = () => (donnee ? donnee.items : cat === 'resume' ? resumeList(mode) : cat === 'fav' ? favList(mode) : ordre(mode, cat === 'all' ? null : S.cats[mode].find((x) => x.id === cat) || { pos: new Uint32Array() }, tri));
   const remplir = () => {
-    items = liste(); vus = 0;
+    items = liste();
     nombre.textContent = items.length ? plural(items.length, film ? 'film' : 'série') : '';
-    grille.replaceChildren();
-    if (!items.length) grille.append(h('p', { class: 'vide-texte' }, vide));
-    suite();
-    io.unobserve(bout);
-    if (vus < items.length) io.observe(bout);
+    vivante.remplir(items, vide);
+    const u = items.length && items[0].icon;
+    if (u) Teintes.of(u).then((c) => { if (c) el.style.setProperty('--teinte', c); });
   };
   remplir();
-  return { el, titre, mode, partir: () => io.disconnect(), entrer: () => { if (!perso) return; const n = liste(); if (n.length !== items.length || n.some((g, i) => g !== items[i])) remplir(); }, maj: () => { if (el.scrollTop < 40 && !donnee) remplir(); } };
+  return { el, titre, mode, partir: () => vivante.finir(), entrer: () => { if (!perso) return; const n = liste(); if (n.length !== items.length || n.some((g, i) => g !== items[i])) remplir(); }, maj: () => { if (el.scrollTop < 40 && !donnee) remplir(); } };
 }
 
 // ---------- Fiche d'un film ou d'une série ----------
@@ -413,7 +533,7 @@ function pageFiche(g) {
   let v = pickVersion(g), info = Infos.peek(v), io = null, parti = false;
   const el = h('section', { class: 'page fiche', 'aria-label': g.name, style: `--teinte:${Teintes.known(g.icon) || '#1c1c21'}` });
   const art = h('div', { class: 'image' }, h('span', { class: 'epele' }, g.name));
-  const haut = h('div', { class: 'haut' }, art);
+  const haut = h('div', { class: 'haut fondu' }, art), nappe = h('div', { class: 'nappe' }), seuil = h('i', { class: 'seuil' });
   // L'affiche de la grille, déjà en mémoire, sert tout de suite ; la version fine la remplace sans qu'on le voie.
   const im = picture(art, g.icon && sized(g.icon, 'w342'), 'w342', g.icon);
   if (im) { im.loading = 'eager'; im.decoding = 'sync'; const fine = sized(g.icon, 'w780'); if (fine !== im.src) setTimeout(() => { const t = new Image(); t.src = fine; t.decode().then(() => { if (im.isConnected) im.src = fine; }).catch(() => {}); }, 420); }
@@ -422,8 +542,8 @@ function pageFiche(g) {
   const episodes = h('div', { class: 'episodes' }), suite = h('div', { class: 'suite' });
   const corps = h('div', { class: 'corps' }, h('h1', { class: g.name.length > 26 ? 'long' : null }, g.name), meta, actions, versions, resume, credits, episodes, suite);
   const tete = h('header', { class: 'tete posee' }, retour(), h('b', null, g.name));
-  el.append(tete, haut, corps);
-  surveillerTete(el, tete, haut);
+  el.append(nappe, seuil, tete, haut, corps);
+  surveillerTete(el, tete, seuil);
   resume.addEventListener('click', () => resume.classList.toggle('ouvert'));
 
   const ecrire = () => {
@@ -490,6 +610,7 @@ function pageFiche(g) {
     if (art.classList.contains('nue') && i.posters.length) { art.classList.remove('nue'); picture(art, i.posters[0], 'w780', i.posters[1]); Teintes.of(i.posters[0]).then((c) => { if (c) el.style.setProperty('--teinte', c); }); }
     ecrire(); boutons();
     if (serie) lesEpisodes();
+    for (const x of [resume, credits, episodes]) apparait(x, 360);
   };
   const voisins = () => {
     const all = S.data[g.mode];
@@ -500,6 +621,7 @@ function pageFiche(g) {
     const r = rayon({ titre: `Aussi dans ${c.nom}`, ouvrir: () => Nav.pousser(pageGrille(g.mode, c.id)), items: Array.from(c.pos.subarray(a, a + 21), (i) => all[i]).filter((x) => x !== g) });
     r.remplir();
     suite.replaceChildren(r);
+    apparait(suite, 360);
   };
 
   choix(); ecrire(); boutons();
@@ -509,17 +631,16 @@ function pageFiche(g) {
     zoom(tuile) {
       const a = tuile.getBoundingClientRect(), b = art.getBoundingClientRect();
       if (!a.width || !b.width || calme.matches) return null;
-      const k = a.width / b.width;
+      const k = a.width / b.width, rond = tuile.classList.contains('image') ? 0 : 8 / k; // grande affiche de l'accueil : déjà à sa place, la fiche se fond autour
       el.style.background = 'transparent';
       tuile.style.visibility = 'hidden';
       haut.classList.add('vole');
-      const fond = h('div', { class: 'fond' });
-      el.prepend(fond);
-      anime(fond, [{ opacity: 0 }, { opacity: 1 }], { duration: 260 });
-      const vol = anime(art, [{ transform: `translate(${a.left - b.left}px, ${a.top - b.top}px) scale(${k})`, borderRadius: `${8 / k}px` }, { transform: 'none', borderRadius: '0px' }], { duration: 460, easing: GLISSE });
-      anime(corps, [{ transform: 'translateY(60%)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 460, easing: GLISSE });
-      anime(tete, [{ opacity: 0 }, { opacity: 1 }], { duration: 300, delay: 140, fill: 'backwards' });
-      return fini(vol).then(() => { el.style.background = ''; tuile.style.visibility = ''; haut.classList.remove('vole'); fond.remove(); });
+      anime(nappe, [{ opacity: 0 }, { opacity: 1 }], { duration: 320 });
+      if (rond) haut.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300, delay: 180, fill: 'backwards', easing: 'ease-out', pseudoElement: '::after' });
+      const vol = anime(art, [{ transform: `translate(${a.left - b.left}px, ${a.top - b.top}px) scale(${k})`, borderRadius: `${rond}px` }, { transform: 'none', borderRadius: '0px' }], { duration: 460, easing: GLISSE });
+      anime(corps, [{ transform: `translateY(${rond ? 120 : 0}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 460, easing: GLISSE });
+      for (const b of tete.querySelectorAll('.rond')) anime(b, [{ opacity: 0 }, { opacity: 1 }], { duration: 300, delay: 140, fill: 'backwards' }); // un par un : un groupe transparent perdrait son flou
+      return fini(vol).then(() => { el.style.background = ''; tuile.style.visibility = ''; haut.classList.remove('vole'); });
     },
     posee() { if (info) { if (serie) lesEpisodes(); } else charger(); voisins(); },
     entrer() { boutons(); if (serie && info) lesEpisodes(); },

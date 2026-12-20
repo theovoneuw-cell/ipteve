@@ -3,6 +3,20 @@
    Tout texte venu du fournisseur passe par textContent, jamais par innerHTML. */
 
 const VERSION = (/[?&]v=(\w+)/.exec(document.currentScript ? document.currentScript.src : '') || [])[1] || '0';
+const APPLI = Boolean(navigator.standalone) || matchMedia('(display-mode: standalone)').matches; // posée sur l'écran d'accueil
+const racine = document.documentElement;
+racine.classList.toggle('appli', APPLI);
+// iOS ouvre l'appli avec une page trop courte de la hauteur de la barre d'état, puis l'agrandit en moins d'une seconde parce que
+// la racine mesure 100vh (style.css). S'il ne le fait pas (signalé sur des versions d'iOS 27), « rogne » range tout dans la partie visible.
+const entier = () => innerHeight >= (matchMedia('(orientation: portrait)').matches ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height)) - 2;
+let calage = 0;
+function caler(delai) {
+  clearTimeout(calage);
+  const poser = () => { racine.classList.toggle('rogne', APPLI && !entier()); racine.classList.add('cale'); };
+  if (!APPLI || entier()) poser(); else calage = setTimeout(poser, delai);
+}
+caler(1500);
+addEventListener('resize', () => caler(600));
 const $ = (s, r = document) => r.querySelector(s);
 
 function h(tag, attrs, ...kids) {
@@ -116,17 +130,65 @@ function toast(texte, action) {
 // Les affiches de TMDB existent en plusieurs tailles : on demande la bonne plutôt qu'un original dix fois trop lourd.
 const sized = (u, w) => u.replace(/(\/\/image\.tmdb\.org\/t\/p\/)(?:original|w\d+(?:_and_h\d+\w*)?)\//, `$1${w}/`);
 // Image qui apparaît une fois prête. Si l'adresse est morte, on essaie les suivantes, puis le titre prend la place.
+const nue = (box) => { box.classList.add('nue'); if (box.dataset.nom && !box.querySelector('.epele')) box.append(h('span', { class: 'epele' }, box.dataset.nom)); };
 function picture(box, src, size, ...secours) {
   const essais = [...new Set([src && sized(src, size), src, ...secours].filter(Boolean))];
-  if (!essais.length) { box.classList.add('nue'); return null; }
+  if (!essais.length) { nue(box); return null; }
   const im = h('img', { alt: '', decoding: 'async', draggable: 'false', loading: 'lazy' });
   let k = 0;
   im.addEventListener('load', () => im.classList.add('la'));
-  im.addEventListener('error', () => { if (++k < essais.length) im.src = essais[k]; else { im.remove(); box.classList.add('nue'); } });
+  im.addEventListener('error', () => { if (++k < essais.length) im.src = essais[k]; else { im.remove(); nue(box); } });
   im.src = essais[0];
   if (im.complete && im.naturalWidth) im.classList.add('la', 'net');
   box.append(im);
   return im;
+}
+
+// Affiche d'un rayon ou d'une grille : décodée à l'avance, hors du fil de l'écran, elle n'entre dans la page qu'une fois prête.
+// Six à la fois : pendant un lancer rapide, iOS en décoderait sinon des centaines, déjà dépassées. Rend de quoi abandonner.
+const Affiches = {
+  MAX: 6, file: new Set(), encours: 0, retenu: false, y: 0, t: -1e4, timer: 0,
+  // Le fondu d'arrivée coûte un calque par affiche : il ne joue que page immobile. Pendant un défilement, elles arrivent hors de l'écran.
+  get immobile() { return performance.now() - this.t > 200; },
+  // Défilement lancé très vite : rien n'est lisible, on attend qu'il ralentisse pour charger ce qui restera à l'écran.
+  defile(y) {
+    const t = performance.now(), v = Math.abs(y - this.y) / Math.max(8, t - this.t);
+    this.y = y; this.t = t;
+    this.retenu = v > 3.2 && v < 60;
+    clearTimeout(this.timer);
+    if (this.retenu) this.timer = setTimeout(() => { this.retenu = false; this.suite(); }, 90); else this.suite();
+  },
+  suite() {
+    while (!this.retenu && this.encours < this.MAX && this.file.size) {
+      const [charger] = this.file;
+      this.file.delete(charger);
+      this.encours++;
+      charger().finally(() => { this.encours--; this.suite(); });
+    }
+  },
+};
+function affiche(box, src, size) {
+  const essais = [...new Set([src && sized(src, size), src].filter(Boolean))];
+  if (!essais.length) { nue(box); return () => {}; }
+  let im = null, lacher = null, fin = false;
+  const charger = async () => {
+    const laisse = new Promise((ok) => { lacher = ok; }); // abandon, ou serveur d'images muet : la place dans la file se libère
+    for (const u of essais) {
+      im = h('img', { alt: '', draggable: 'false' });
+      im.src = u;
+      const garde = setTimeout(lacher, 12000);
+      const image = im, pret = image.decode().then(() => true, () => image.complete && image.naturalWidth > 0);
+      pret.then((ok) => { if (ok && !fin) { fin = true; box.append(image); if (Affiches.immobile) anime(image, [{ opacity: 0 }, { opacity: 1 }], { duration: 320, easing: 'ease-out' }); } });
+      const ok = await Promise.race([pret, laisse]);
+      clearTimeout(garde);
+      if (fin || ok === undefined) return;
+    }
+    fin = true;
+    nue(box);
+  };
+  Affiches.file.add(charger);
+  Affiches.suite();
+  return () => { if (fin) return; fin = true; Affiches.file.delete(charger); if (im) im.removeAttribute('src'); if (lacher) lacher(); };
 }
 
 // Couleur de nuit : une teinte franche prise dans l'affiche, assombrie juste assez pour que le texte blanc reste lisible.

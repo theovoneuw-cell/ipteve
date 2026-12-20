@@ -8,7 +8,7 @@ function montrerConnexion(garde, texte) {
   if (garde) { f.server.value = garde.server || ''; f.user.value = garde.user || ''; f.pass.value = garde.pass || ''; }
   $('#erreur').textContent = texte || '';
   // L'appli posée sur l'écran d'accueil a sa propre mémoire : se connecter dans Safari ne servirait à rien.
-  $('#installer').hidden = Boolean(navigator.standalone) || matchMedia('(display-mode: standalone)').matches;
+  $('#installer').hidden = APPLI;
 }
 
 // Nouvelle version en ligne : on la prend au lancement ou au retour dans l'appli, jamais pendant une lecture ou un téléchargement.
