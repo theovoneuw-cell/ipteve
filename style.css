@@ -214,8 +214,10 @@ img.net { transition: none !important; }
 .actions .rond { width: 50px; height: 50px; background: var(--voile); box-shadow: var(--filet); }
 /* Son propre calque : sinon WebKit le peint sous le carrousel qu'il chevauche. */
 .points { position: relative; z-index: 1; will-change: transform; height: 66px; margin-top: -66px; padding-bottom: 32px; pointer-events: none; display: flex; align-items: center; justify-content: center; gap: 7px; }
-.points i { width: 6px; height: 6px; border-radius: 50%; background: #fff; opacity: 0.3; transition: opacity 0.25s ease, transform 0.35s var(--sortie); }
-.points i.on { opacity: 1; transform: scale(1.25); }
+.points .enfile { position: relative; display: flex; gap: 7px; }
+.points i { width: 6px; height: 6px; border-radius: 50%; background: #fff; opacity: 0.3; transition: opacity 0.25s ease; }
+.points i.on { opacity: 0.5; }
+.points b { position: absolute; left: -5px; top: 0; width: 16px; height: 6px; border-radius: 3px; background: #fff; will-change: transform; }
 
 /* ---------- Rayons ---------- */
 
@@ -282,10 +284,17 @@ img.net { transition: none !important; }
 .logo { flex: none; width: 58px; height: 42px; border-radius: 8px; }
 .logo .epele { align-items: center; justify-content: center; padding: 0; font-size: 14px; letter-spacing: 0; color: var(--doux); }
 .chaines .rangee { min-height: 0; }
-.chaines .rangee > * { flex-basis: 108px; }
+.chaines .rangee > * { flex-basis: 132px; }
 .chaine-t .logo { width: 100%; height: 72px; border-radius: 10px; }
 .chaine-t .logo img { inset: 11px; width: calc(100% - 22px); height: calc(100% - 22px); }
-.chaine-t b { display: block; margin-top: 7px; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chaine-t { position: relative; width: 100%; padding-bottom: 8px; } /* place gardée pour la jauge : rien ne bouge quand le programme arrive */
+.chaine-t .logo .epele { font-size: 21px; font-weight: 750; letter-spacing: -0.02em; color: rgba(255, 255, 255, 0.78); }
+.chaine-t b, .chaine-t small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chaine-t b { margin-top: 8px; font-size: 13px; font-weight: 600; }
+.chaine-t small { margin-top: 1px; font-size: 12px; line-height: 16px; color: var(--doux); }
+.chaine-t small:empty { visibility: hidden; }
+.chaine-t small:empty::before { content: "\00a0"; }
+.chaine-t .jauge { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; }
 .chaine-t:active { opacity: 0.65; }
 .liste-ch { padding: 0 calc(var(--d) - 10px) 0 var(--g); }
 .liste-ch h3 { padding: 22px 0 8px; font-size: 14px; font-weight: 650; color: var(--doux); }

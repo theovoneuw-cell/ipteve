@@ -362,13 +362,20 @@ function pageAccueil(mode) {
     uneCle = cle;
     une.replaceChildren(...choix.map(affichette));
     devancer(une.children); // les six grandes affiches sont prêtes avant qu'on glisse
-    points.replaceChildren(...(choix.length > 1 ? choix.map((_, i) => h('i', { class: i ? null : 'on' })) : []));
-    une.scrollLeft = 0; vue = 0;
+    // Une capsule glisse d'un point à l'autre avec le doigt.
+    curseur = h('b');
+    points.replaceChildren(...(choix.length > 1 ? [h('span', { class: 'enfile' }, ...choix.map((_, i) => h('i', { class: i ? null : 'on' })), curseur)] : []));
+    une.scrollLeft = 0; vue = 0; glisser();
     apparait(une, premiere ? 700 : 500);
     apparait(points, 700);
   };
-  let vue = 0;
-  une.addEventListener('scroll', () => { const k = Math.round(une.scrollLeft / Math.max(1, une.clientWidth)); if (k === vue) return; vue = k; [...points.children].forEach((p, i) => p.classList.toggle('on', i === k)); }, { passive: true });
+  let vue = 0, curseur = null, image = 0;
+  const glisser = () => { image = 0; if (curseur) curseur.style.transform = `translateX(${(une.scrollLeft / Math.max(1, une.clientWidth)) * 13}px)`; };
+  une.addEventListener('scroll', () => {
+    if (!image) image = requestAnimationFrame(glisser);
+    const k = Math.round(une.scrollLeft / Math.max(1, une.clientWidth)); if (k === vue) return; vue = k;
+    const rail = points.firstChild; if (rail) [...rail.querySelectorAll('i')].forEach((p, i) => p.classList.toggle('on', i === k));
+  }, { passive: true });
 
   function affichette(g) {
     const art = h('span', { class: 'image' }, h('span', { class: 'epele' }, g.name));
@@ -669,8 +676,18 @@ function pageTele() {
   const corps = h('div');
   el.append(tete, grand, corps);
   surveillerTete(el, tete, grand);
-  const tuiles = (titre, l) => (l.length ? h('section', { class: 'rayon chaines' }, h('h2', null, h('span', null, titre)), h('div', { class: 'rangee' }, ...l.map((c) => h('button', { class: 'chaine-t', onclick: () => { Lecteur.debloquer(); Lecteur.chaine(c, l); } }, logo(c), h('b', null, c.name))))) : null);
+  // Chaque tuile dit ce qui passe et où en est le programme, dès qu'elle est à l'écran.
+  let vue = null;
+  const tuile = (c, l) => {
+    const t = h('button', { class: 'chaine-t', onclick: () => { Lecteur.debloquer(); Lecteur.chaine(c, l); } }, logo(c), h('b', null, c.name), h('small'));
+    t.chaine = c;
+    vue.observe(t);
+    return t;
+  };
+  const tuiles = (titre, l) => (l.length ? h('section', { class: 'rayon chaines' }, h('h2', null, h('span', null, titre)), h('div', { class: 'rangee' }, ...l.map((c) => tuile(c, l)))) : null);
   const remplir = () => {
+    if (vue) vue.disconnect();
+    vue = new IntersectionObserver((es) => { for (const x of es) { x.target.visible = x.isIntersecting; if (x.isIntersecting) Programmes.demander(x.target, x.target.chaine); } }, { root: el });
     const favoris = [...favs.live].map((id) => S.byId.live.get(id)).filter(Boolean);
     corps.replaceChildren(...[tuiles('Favoris', favoris), tuiles('Regardées récemment', Recentes.liste())].filter(Boolean),
       h('h2', { class: 'intertitre' }, 'Catégories'),
