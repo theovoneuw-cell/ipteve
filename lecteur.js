@@ -29,7 +29,8 @@ L.commandes = h('div', { class: 'commandes' },
   h('footer', null, L.bulle, h('div', { class: 'ligne-temps' }, L.avant, L.barre, L.apres), h('div', { class: 'ligne-direct' }, L.direct), L.bPistes, L.bZoom, L.bPlein));
 L.suite = h('button', { class: 'suite-ep cta', hidden: true });
 L.echo = h('div', { class: 'echo', hidden: true });
-L.scene = h('div', { class: 'scene' }, L.video, L.echo, L.commandes, L.texte, L.etat, L.suite);
+L.rideau = h('div', { class: 'rideau', hidden: true });
+L.scene = h('div', { class: 'scene' }, L.video, L.rideau, L.echo, L.commandes, L.texte, L.etat, L.suite);
 L.panneau = h('div', { class: 'panneau' });
 L.el.append(L.scene, L.panneau);
 
@@ -150,7 +151,7 @@ video.addEventListener('play', () => { if (L.reveil) return; L.reposer(false); i
 // Une minute de pause : la connexion est rendue.
 L.patienter = () => { clearTimeout(L.pauseTimer); if (L.o) L.pauseTimer = setTimeout(() => { if (video.paused) { L.reposer(true); Relais.rendre(); } }, 60000); };
 video.addEventListener('pause', () => { if (L.reveil) return; L.el.classList.remove('joue'); L.montrer(true); L.noter(true); L.mediaEtat(); L.patienter(); });
-video.addEventListener('playing', () => { clearTimeout(L.pauseTimer); L.souci = null; L.dire(''); if (L.reveil) { L.reveil = false; return; } if (!L.parti) L.prevenir(); L.parti = true; L.essaisDirect = 0; L.montrer(); });
+video.addEventListener('playing', () => { clearTimeout(L.pauseTimer); L.souci = null; L.dire(''); if (L.reveil) { L.reveil = false; return; } if (!L.parti) L.prevenir(); L.parti = true; L.leverRideau(); L.essaisDirect = 0; L.montrer(); });
 video.addEventListener('waiting', () => { if (L.o && !L.souci) L.patienterImage(); });
 video.addEventListener('seeked', () => { L.vise = null; L.peindre(); if (video.readyState >= 3 && !L.souci) L.dire(''); L.lancer(); });
 video.addEventListener('loadedmetadata', () => L.caler());
@@ -540,6 +541,24 @@ L.vider = (garderSouci) => {
   if (video.getAttribute('src')) { video.removeAttribute('src'); video.load(); }
   L.texte.replaceChildren();
 };
+// La couleur de l'affiche prend l'écran, le titre s'y étire, et tout s'efface à la première image.
+L.tendreRideau = (o) => {
+  const c = Teintes.known(o.image) || Couleurs.de(o.titre), t = h('h1', { class: 'grand-titre' });
+  Titre.ecrire(t, o.titre);
+  for (const a of L.rideau.getAnimations()) a.cancel();
+  L.rideau.replaceChildren(t);
+  Couleurs.poser(L.el, c);
+  L.rideau.hidden = false;
+  L.el.classList.add('prepare');
+  Titre.caler(t, L.scene.clientWidth - 150, L.scene.clientHeight * 0.5, 120);
+  Titre.etirer(t, 220);
+};
+L.leverRideau = (net) => {
+  if (L.rideau.hidden) return;
+  L.el.classList.remove('prepare');
+  if (net) { L.rideau.hidden = true; return; }
+  fini(anime(L.rideau, [{ opacity: 1 }, { opacity: 0 }], { duration: 380, easing: 'ease-out' })).then(() => { if (!L.el.classList.contains('prepare')) L.rideau.hidden = true; });
+};
 L.entrer = (o) => {
   const dedans = !L.el.hidden;
   if (L.o) L.noter(true);
@@ -552,8 +571,12 @@ L.entrer = (o) => {
   L.bPistes.hidden = true;
   L.bPip.hidden = !(video.webkitSupportsPresentationMode && video.webkitSupportsPresentationMode('picture-in-picture'));
   L.el.classList.remove('joue');
-  if (!dedans) { L.debout = false; L.plein = false; L.el.hidden = false; fini(anime(L.el, [{ opacity: 0 }, { opacity: 1 }], { duration: 220 })).then(() => racine.classList.toggle('film', Boolean(L.o))); } else racine.classList.add('film');
+  const film_ = o.genre !== 'direct', part = !dedans && film_ && Depart.recent();
+  if (!dedans) { L.debout = false; L.plein = false; L.el.hidden = false; }
   L.poserForme();
+  if (!dedans && film_) L.tendreRideau(o);
+  if (!film_) L.leverRideau(true);
+  if (!dedans) (part ? Depart.couvrir(L.el) : fini(anime(L.el, [{ opacity: 0 }, { opacity: 1 }], { duration: 220 }))).then(() => racine.classList.toggle('film', Boolean(L.o))); else racine.classList.add('film');
   L.montrer(true);
   if (navigator.mediaSession) {
     navigator.mediaSession.metadata = new MediaMetadata({ title: o.titre, artist: o.sous || 'IPTeVe', artwork: o.image ? [{ src: o.image }] : [{ src: 'icone-512.png', sizes: '512x512', type: 'image/png' }] });
@@ -567,7 +590,7 @@ L.entrer = (o) => {
 const Lecteur = {
   // À appeler pendant l'appui du doigt : l'iPhone n'autorise le son qu'à un lecteur débloqué ainsi.
   debloquer() { if (!L.debloque) { L.debloque = true; video.load(); } },
-  preparer(titre) { L.entrer({ genre: 'attente', titre }); L.dire('', true); },
+  preparer(g) { L.entrer({ genre: 'attente', titre: g.name, image: g.icon }); L.dire('', true); },
   film(g, v, t) {
     const cle = 'vod:' + v.id, i = Infos.peek(v);
     L.entrer({ genre: 'film', g, v, cle, cleProg: v.key, url: streamUrl('movie', v.id, v.ext), titre: g.name, sous: [g.year, v.version].filter(Boolean).join(', '), image: g.icon, duree: (i && i.duration) || v.duration || 0 });
@@ -612,7 +635,7 @@ const Lecteur = {
     if (Nav.page && Nav.page.entrer) Nav.page.entrer();
     racine.classList.remove('film');
     await fini(anime(L.el, [{ opacity: 1 }, { opacity: 0 }], { duration: 180 }));
-    if (!L.o) L.el.hidden = true;
+    if (!L.o) { L.el.hidden = true; L.leverRideau(true); }
   },
   get actif() { return Boolean(L.o); },
 };

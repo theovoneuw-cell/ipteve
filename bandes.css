@@ -1,0 +1,43 @@
+/* Bandes de couleur, communes au Mac et à l'iPhone (outils/commun.sh recopie ce fichier).
+   « --c » : la couleur prise dans l'affiche ; « --e » : l'encre qui se lit dessus. */
+
+@font-face { font-family: Flex; src: url(fonts/flex.woff2) format("woff2"); font-weight: 400 900; font-stretch: 75% 125%; font-display: block; }
+@font-face { font-family: Flex; src: url(fonts/flex-ext.woff2) format("woff2"); font-weight: 400 900; font-stretch: 75% 125%; font-display: swap; unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+
+.jauge-titre { position: absolute; left: 0; top: 0; visibility: hidden; pointer-events: none; contain: layout style; }
+.jauge-titre, .une h1, .grand-titre { font-weight: 800; line-height: 0.94; letter-spacing: -0.04em; overflow-wrap: break-word; }
+.l { display: inline-block; white-space: nowrap; }
+.l span { display: inline-block; }
+
+/* ---------- Ouverture ---------- */
+
+#amorce { position: fixed; inset: 0; z-index: 90; display: flex; gap: clamp(5px, 0.7vw, 10px); padding: clamp(8px, 1vw, 14px); background: #0c0c0c; overflow: hidden; }
+#amorce.part { background: none; pointer-events: none; }
+#amorce i { flex: 1; min-width: 0; border-radius: 999px; background: var(--c); color: var(--e); overflow: hidden; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 9vh; transform: translateY(calc(100% + 150px)); font: normal 800 min(20vw, 44vh)/0.8 Flex; font-stretch: 75%; will-change: transform; }
+#amorce span { display: block; }
+#amorce p { position: absolute; left: 50%; bottom: 5vh; transform: translateX(-50%); height: 46px; margin: 0; padding: 0 24px; border-radius: 23px; background: #0c0c0c; color: #fff; font-size: 17px; font-weight: 600; line-height: 46px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* ---------- Passage d'une rubrique à l'autre ---------- */
+
+.passage { position: absolute; inset: -110px 0; z-index: 8; display: flex; pointer-events: none; overflow: hidden; }
+.passage i { flex: 1; margin: 0 -1px; border-radius: 110px; }
+
+/* ---------- À la une ---------- */
+
+.une { --fer: 84px; --debout: 0; position: relative; display: flex; column-gap: 10px; height: clamp(400px, 62vh, 640px); padding: 4px 16px 0; overflow: hidden; }
+.bande { position: relative; flex: 0 0 var(--fer); overflow: hidden; border-radius: 42px; background: var(--c, #1c1c1e); color: var(--e, #fff); transition: flex-basis 0.55s cubic-bezier(0.22, 1, 0.3, 1); contain: strict; cursor: pointer; }
+.bande.on { flex-basis: var(--w, 60%); cursor: default; }
+.b-nom { position: absolute; left: 50%; bottom: 30px; max-height: calc(100% - 60px); writing-mode: vertical-rl; text-orientation: sideways; transform: translateX(-50%) rotate(180deg); font-size: 44px; font-weight: 800; font-stretch: 75%; line-height: 1; letter-spacing: -0.03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: opacity 0.2s ease 0.25s; }
+.on > .b-nom { opacity: 0; transition: opacity 0.1s ease; }
+.b-tout { position: absolute; inset: 0 auto 0 0; width: var(--w); opacity: 0; visibility: hidden; transition: opacity 0.12s ease, visibility 0s 0.12s; }
+.on > .b-tout { opacity: 1; visibility: visible; transition: opacity 0.3s ease 0.12s; }
+.b-voir { position: absolute; right: 12px; top: 12px; width: var(--iw); height: calc(100% - 24px); border-radius: 32px; overflow: hidden; contain: strict; }
+.b-image { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 0; background: color-mix(in srgb, var(--e) 12%, var(--c)); }
+.b-image img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 24%; }
+.b-texte-boite { position: absolute; left: 36px; right: calc(var(--iw) + 48px); bottom: 34px; display: flex; flex-direction: column; }
+.b-ligne { margin-top: 20px; font-size: 17px; font-weight: 700; }
+.b-texte { margin-top: 6px; max-width: 56ch; font-size: 17px; line-height: 1.42; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.b-texte:empty { display: none; }
+.b-actes { display: flex; align-items: center; gap: 10px; margin-top: 24px; }
+.bande .cta { background: var(--e); color: var(--c); }
+.bande :focus-visible { outline-color: var(--e); }

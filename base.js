@@ -40,6 +40,7 @@ const ICO = {
   chevron: trace('0 0 9 14', '<path d="M1.5 1.5 7 7l-5.5 5.5"/>', 'ico chev'),
   bas: trace('0 0 16 10', '<path d="m2 2 6 6 6-6"/>'),
   croix: trace('0 0 16 16', '<path d="m3 3 10 10M13 3 3 13"/>'),
+  liste: trace('0 0 24 24', '<path d="M6 7.200A4 4 0 0 1 10 3.200h4a4 4 0 0 1 4 4v11.600c0 1.500-1.600 2.300-2.900 1.500L12 18.300l-3.100 2c-1.300.8-2.900 0-2.900-1.500z"/>'),
   plus: trace('0 0 18 18', '<path class="a" d="M9 2.5v13M2.5 9h13"/><path class="b" d="m3.5 9.5 3.7 3.7L14.5 5"/>', 'ico bascule'),
   etoile: trace('0 0 16 16', '<path d="m8 1.8 1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z"/>'),
   compte: trace('0 0 22 22', '<circle cx="11" cy="7.5" r="3.8"/><path d="M3.8 19.2c.7-3.7 3.6-5.7 7.2-5.7s6.5 2 7.2 5.7"/>'),
@@ -191,9 +192,9 @@ function affiche(box, src, size) {
   return () => { if (fin) return; fin = true; Affiches.file.delete(charger); if (im) im.removeAttribute('src'); if (lacher) lacher(); };
 }
 
-// Couleur de nuit : une teinte franche prise dans l'affiche, assombrie juste assez pour que le texte blanc reste lisible.
+// Couleur vive prise dans chaque affiche, gardée d'une fois sur l'autre.
 const Teintes = {
-  map: new Map(store.get('teintes', [])), busy: new Map(), timer: 0,
+  map: new Map(store.get('vives', [])), busy: new Map(), timer: 0,
   known(u) { return (u && this.map.get(u)) || ''; },
   of(u) {
     if (!u) return Promise.resolve('');
@@ -203,7 +204,7 @@ const Teintes = {
       if (!c) return '';
       this.map.set(u, c);
       clearTimeout(this.timer);
-      this.timer = setTimeout(() => store.set('teintes', [...this.map].slice(-400)), 2000);
+      this.timer = setTimeout(() => store.set('vives', [...this.map].slice(-600)), 2000);
       return c;
     }));
     return this.busy.get(u);
@@ -214,37 +215,8 @@ const Teintes = {
     im.src = sized(u, 'w154');
     await im.decode();
     if (!this.ctx) { const c = document.createElement('canvas'); c.width = 40; c.height = 60; this.ctx = c.getContext('2d', { willReadFrequently: true }); }
+    this.ctx.clearRect(0, 0, 40, 60);
     this.ctx.drawImage(im, 0, 0, 40, 60);
-    return this.night(this.ctx.getImageData(0, 0, 40, 60).data);
+    return Couleurs.vive(this.ctx.getImageData(0, 0, 40, 60).data);
   },
-  night(d) {
-    const bins = Array.from({ length: 20 }, () => ({ w: 0, px: [] }));
-    let total = 0;
-    for (let i = 0; i < 2400; i++) {
-      const r = d[4 * i] / 255, g = d[4 * i + 1] / 255, b = d[4 * i + 2] / 255;
-      const max = Math.max(r, g, b), min = Math.min(r, g, b), c = max - min, l = (max + min) / 2;
-      if (l < 0.1 || l > 0.9 || c < 0.13 || c / (1 - Math.abs(2 * l - 1)) < 0.22) continue;
-      const x = i % 40, y = (i / 40) | 0;
-      const w = c * (x < 4 || x > 35 || y < 5 || y > 54 ? 1.6 : 1);
-      const bin = bins[Math.floor(this.hue(r, g, b, max, c) * 20 + 0.5) % 20];
-      bin.w += w; total += w;
-      bin.px.push([c, r, g, b]);
-    }
-    if (!total) return '#1c1c21';
-    const order = bins.map((b, k) => [b.w, k]).sort((a, b) => b[0] - a[0]);
-    // Un jaune assombri vire au moutarde : on lui préfère une autre couleur de l'affiche, sinon presque un gris.
-    const good = order.find(([w, k]) => (k < 2 || k > 4) && w > total * 0.1);
-    const px = bins[(good || order[0])[1]].px.sort((a, b) => b[0] - a[0]);
-    const keep = px.slice(0, Math.max(6, px.length >> 1));
-    const [r, g, b] = [1, 2, 3].map((i) => keep.reduce((a, p) => a + p[i], 0) / keep.length);
-    const max = Math.max(r, g, b), min = Math.min(r, g, b), c = max - min, l0 = (max + min) / 2;
-    const hue = this.hue(r, g, b, max, c), s = good ? Math.min(0.6, c / (1 - Math.abs(2 * l0 - 1))) : 0.16;
-    for (let l = 0.3; ; l -= 0.005) {
-      const rgb = this.rgb(hue, s, l);
-      const lum = rgb.map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
-      if (0.2126 * lum[0] + 0.7152 * lum[1] + 0.0722 * lum[2] <= 0.05) return '#' + rgb.map((v) => Math.round(v * 255).toString(16).padStart(2, '0')).join('');
-    }
-  },
-  hue(r, g, b, max, c) { const h6 = max === r ? ((g - b) / c + 6) % 6 : max === g ? (b - r) / c + 2 : (r - g) / c + 4; return c ? h6 / 6 : 0; },
-  rgb(hue, s, l) { const a = s * Math.min(l, 1 - l); return [0, 8, 4].map((n) => { const k = (n + hue * 12) % 12; return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); }); },
 };

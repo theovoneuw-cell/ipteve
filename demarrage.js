@@ -30,8 +30,11 @@ function entrer() {
   $('#connexion').hidden = true;
   $('#app').hidden = false;
   loadFavs();
-  const o = store.get('onglet', 'vod');
-  Nav.ouvrir(ORDRE.includes(o) ? o : 'vod');
+  Nav.ouvrir('accueil');
+  Amorce.etape(2, 'Vos films');
+  const suivi = setInterval(() => { const mo = S.got.vod / 1e6; if (mo > 0.2) Amorce.etape(3, mo >= 1 ? `Vos films, ${fmtNum(Math.round(mo))} Mo` : 'Vos films'); }, 200);
+  loadMode('vod').then(() => Amorce.etape(5, 'Vos affiches'), () => {});
+  Promise.race([Pret.attente, attendre(9000)]).then(() => { clearInterval(suivi); Amorce.finir(); });
   Relais.ecouter();
   Telechargements.reprendre();
 }
@@ -120,7 +123,8 @@ async function surveillerPlace(dire, encore) {
 document.addEventListener('touchstart', () => {}, { passive: true }); // sans cet abonné, Safari n'applique pas :active
 (async () => {
   const garde = store.get('profil', null);
-  if (!garde) { montrerConnexion(); return; }
+  Amorce.etape(1);
+  if (!garde) { montrerConnexion(); Amorce.finir(); return; }
   // On entre tout de suite avec le catalogue gardé ; le compte est vérifié en coulisse.
   S.profile = garde;
   entrer();

@@ -280,15 +280,3 @@ async function shortEpg(id, force) {
   } catch { return c ? c.rows : []; }
 }
 const enCours = (rows) => { const t = Date.now() / 1000; return rows.find((e) => e.start <= t && e.stop > t) || null; };
-
-// ---------- Recherche ----------
-
-function chercher(mode, q) {
-  if (!S.data[mode]) return null;
-  const mots = norm(q).split(' ').filter(Boolean), tout = mots.join(' '), hits = [];
-  if (!mots.length) return [];
-  for (const g of S.data[mode]) if (!g.rubrique && mots.every((w) => g.n.includes(w))) hits.push(g);
-  const score = (g) => (g.n === tout ? 0 : g.n.startsWith(tout) ? 1 : (' ' + g.n).includes(' ' + tout) ? 2 : 3);
-  const rank = S.ranks[mode] && S.ranks[mode].ajout;
-  return hits.map((g) => [score(g), rank ? rank[g.pos] : g.pos, g]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
-}

@@ -4,18 +4,18 @@
    « g » : un titre (une œuvre) ; « v » : une de ses versions chez le fournisseur (VF, VOST, 4K…). */
 
 const vues = $('#vues');
-const NOMS = { vod: 'Films', series: 'Séries', live: 'Télé', chercher: 'Recherche' };
+const NOMS = { accueil: 'Accueil', vod: 'Films', series: 'Séries', live: 'Télé', chercher: 'Recherche' };
 
 // ---------- Navigation ----------
 
-const ORDRE = ['vod', 'series', 'live', 'chercher'];
+const ORDRE = ['accueil', 'live', 'vod', 'series', 'chercher'];
 const Nav = {
   onglet: '', piles: {}, boites: {}, occupe: '', suivant: null, marque: -1, // occupe : 'ouvre' ou 'ferme' pendant une animation
   get pile() { return this.piles[this.onglet] || []; },
   get page() { const p = this.pile; return p[p.length - 1]; },
-  racine: { vod: () => pageAccueil('vod'), series: () => pageAccueil('series'), live: () => pageTele(), chercher: () => pageRecherche() },
+  racine: { accueil: () => pageUne(), vod: () => pageAccueil('vod'), series: () => pageAccueil('series'), live: () => pageTele(), chercher: () => pageRecherche() },
 
-  // Les quatre rubriques sont côte à côte : on passe de l'une à l'autre en glissant, avec l'inertie du téléphone.
+  // Les rubriques sont côte à côte : on passe de l'une à l'autre en glissant, avec l'inertie du téléphone.
   ouvrir(onglet) {
     for (const o of ORDRE) {
       const boite = this.boites[o] = h('div', { class: 'boite' }, bordRetour(o)), p = this.racine[o]();
@@ -34,7 +34,7 @@ const Nav = {
   async prechauffer() {
     const i = ORDRE.indexOf(this.onglet), tour = this.tour = {};
     for (const o of [...ORDRE].sort((a, b) => Math.abs(ORDRE.indexOf(a) - i) - Math.abs(ORDRE.indexOf(b) - i))) {
-      if (o === 'chercher') { this.piles[o][0].entrer(); continue; }
+      if (o === 'chercher' || o === 'accueil') { if (o !== this.onglet) this.piles[o][0].entrer(); continue; }
       await loadMode(o).catch(() => {});
       await pause(60);
       if (this.tour !== tour) return;
@@ -49,7 +49,6 @@ const Nav = {
     if (o !== this.onglet) {
       if (document.activeElement) document.activeElement.blur();
       this.onglet = o;
-      store.set('onglet', o);
       if (this.page.entrer) this.page.entrer();
     }
     this.figer();
@@ -68,20 +67,15 @@ const Nav = {
       if (p.length > 1) { while (p.length > 2) this.jeter(p.splice(p.length - 2, 1)[0]); this.revenir(); } else if (p[0].deuxieme) p[0].deuxieme(); else p[0].el.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
-    // D'un appui, une rubrique se fond dans l'autre ; du doigt, elle glisse. Dans les deux cas la pastille du menu fait le chemin.
-    const avant = this.boites[ORDRE[Math.round(x0)]], ecart = `translateX(${(i - Math.round(x0)) * 100}%)`;
-    vues.classList.remove('fige');
-    vues.scrollTo({ left: i * vues.clientWidth, behavior: 'instant' });
-    this.poser();
+    // D'un appui, des capsules de couleur balaient l'écran et la rubrique change dessous ; du doigt, elle glisse. La pastille du menu fait le chemin tout de suite.
+    this.occupe = 'passe';
+    this.marquer(i);
     glisserGalet(i, x0);
-    if (avant === this.boites[onglet] || calme.matches) return;
-    for (const a of avant.getAnimations()) a.cancel();
-    avant.style.zIndex = '3';
-    anime(avant, [{ transform: ecart, opacity: 1 }, { transform: ecart, opacity: 0 }], { duration: 260, easing: 'ease-out' }).finished.catch(() => {}).then(() => { avant.style.zIndex = ''; });
+    Passage.jouer($('#app'), couleursDe(onglet), () => { vues.classList.remove('fige'); vues.scrollTo({ left: i * vues.clientWidth, behavior: 'instant' }); this.poser(); }).finally(() => this.libre());
   },
 
   async pousser(page, depuis) {
-    if (this.occupe) { if (this.occupe === 'ferme') this.suivant = () => this.pousser(page, depuis); return; }
+    if (this.occupe) { if (this.occupe !== 'ouvre') this.suivant = () => this.pousser(page, depuis); return; }
     // Appui pendant le glissement entre deux rubriques : on le termine d'abord, net.
     const i = Math.round(vues.scrollLeft / Math.max(1, vues.clientWidth)), x = i * vues.clientWidth;
     if (Math.abs(vues.scrollLeft - x) > 1) vues.scrollTo({ left: x, behavior: 'instant' });
@@ -128,7 +122,7 @@ const Nav = {
   jeter(page) { if (page.partir) page.partir(); if (page.ombre) page.ombre.remove(); page.el.remove(); },
   vider() { this.tour = {}; for (const p of Object.values(this.piles)) for (const x of p) this.jeter(x); vues.replaceChildren(); this.piles = {}; this.boites = {}; this.onglet = ''; this.occupe = ''; this.suivant = null; this.marque = -1; },
 };
-// La pastille de verre du menu suit le doigt pendant qu'on glisse d'une rubrique à l'autre.
+// La pastille blanche du menu suit le doigt pendant qu'on glisse d'une rubrique à l'autre.
 const galet = $('#onglets .galet');
 function glisserGalet(i, depuis) {
   galet.style.transform = `translateX(${i * 100}%)`;
@@ -139,7 +133,7 @@ function glisserGalet(i, depuis) {
 $('#onglets').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) Nav.aller(b.dataset.onglet); });
 let poseTimer = 0;
 vues.addEventListener('scroll', (e) => {
-  if (e.target !== vues || !Nav.onglet) return;
+  if (e.target !== vues || !Nav.onglet || Nav.occupe === 'passe') return;
   const x = vues.scrollLeft / Math.max(1, vues.clientWidth);
   Nav.marquer(Math.round(x));
   glisserGalet(borne(x, 0, ORDRE.length - 1));
@@ -186,7 +180,7 @@ function bordRetour(onglet) {
 
 const retour = () => h('button', { class: 'rond retour', 'aria-label': 'Retour', onclick: () => Nav.revenir() }, svg(ICO.retour));
 const boutonCompte = () => h('button', { class: 'rond', 'aria-label': 'Mon compte', onclick: () => Nav.pousser(pageCompte()) }, svg(ICO.compte));
-const boutonsHaut = () => h('div', { class: 'duo' }, h('button', { class: 'rond', 'aria-label': 'Téléchargements', onclick: () => Nav.pousser(pageTelechargements()) }, svg(ICO.telecharger)), boutonCompte());
+const boutonsHaut = () => h('div', { class: 'duo' }, h('button', { class: 'rond', 'aria-label': 'Ma liste et téléchargements', onclick: () => Nav.pousser(pageListe()) }, svg(ICO.liste)), boutonCompte());
 // En-tête posé sur l'image : il prend un fond plein dès que l'image est passée.
 const toise = h('i', { style: 'position:absolute;visibility:hidden;width:0;height:var(--tete)', 'aria-hidden': 'true' });
 document.body.append(toise);
@@ -200,7 +194,7 @@ const os = (n) => h('div', { class: 'os', 'aria-hidden': 'true' }, ...Array.from
 
 function metaTextes(g, info) {
   return [g.year || (info && info.year), info && info.genre, g.mode === 'vod' ? fmtDuration((info && info.duration) || g.v[0].duration) : info && info.seasons ? plural(info.seasons.length, 'saison') : '',
-    ((info && info.rating) || ratingOf(g.note)) && `${(info && info.rating) || ratingOf(g.note)}/10`].filter(Boolean);
+    ((info && info.rating) || ratingOf(g.note)) && `${(info && info.rating) || ratingOf(g.note)} sur 10`].filter(Boolean);
 }
 
 function boutonListe(g, quand) {
@@ -328,76 +322,76 @@ function choisir(titre, lignes, { filtre } = {}) {
 const categories = (mode) => choisir('Catégories', [
   { nom: 'Reprendre', faire: () => Nav.pousser(pageGrille(mode, 'resume')) },
   { nom: 'Ma liste', faire: () => Nav.pousser(pageGrille(mode, 'fav')) },
-  { nom: 'Téléchargements', faire: () => Nav.pousser(pageTelechargements()) },
+  { nom: 'Téléchargés', faire: () => Nav.pousser(pageListe('dl')) },
   { nom: mode === 'vod' ? 'Tous les films' : 'Toutes les séries', nombre: (S.data[mode] || []).length, faire: () => Nav.pousser(pageGrille(mode, 'all')) },
   { titre: 'Chez votre fournisseur' },
   ...S.cats[mode].map((c) => ({ nom: c.nom, nombre: c.pos.length, faire: () => Nav.pousser(pageGrille(mode, c.id)) })),
 ], { filtre: 'Filtrer les catégories' });
 
+// Lecture commencée : où on en est et à quelle heure ce sera fini. Pour une série, l'épisode en cours.
+const finiA = (sec) => clock(Date.now() / 1000 + sec);
+function resteTexte(g) {
+  if (g.mode === 'vod') { const s = started(g); return s ? `Reste ${fmtAbout(s.p.d - s.p.t)}, fini à ${finiA(s.p.d - s.p.t)}` : ''; }
+  const l = lastSeen(g);
+  return l ? `Vous en étiez à ${String(l.label || 'un épisode').replace(/E(?=\d)/, 'É')}` : '';
+}
+
+// ---------- À la une ----------
+
+const Pont = {
+  icone: () => svg(ICO.lire),
+  image(box, g) { const im = picture(box, g.icon, 'w780', sized(g.icon, 'w500')); if (im) im.loading = 'eager'; },
+  couleur: (g) => Teintes.of(g.icon),
+  retenir: (g, c) => { if (g.icon) Teintes.map.set(g.icon, c); },
+  info: (g) => Infos.of(pickVersion(g)),
+  ligne: (g, info) => metaTextes(g, info).join(', '),
+  libelle: (g) => { const r = resteTexte(g); return [r ? 'Reprendre' : 'Lire', r]; },
+  lire: (g) => jouer(frais(g)),
+  fiche: (g, el) => Nav.pousser(pageFiche(frais(g)), el),
+  liste: (g) => boutonListe(g),
+};
+// Les cinq capsules qui balaient l'écran prennent les couleurs de la page où l'on va.
+function couleursDe(onglet) {
+  const p = (Nav.piles[onglet] || [])[0], c = p && p.une ? p.une.couleurs() : [], sup = onglet === 'live' ? ['#1f55d6', '#e0352f', '#ee6a22', '#7a9c3c', '#b0479c'] : ['#e8441f', '#1c8aa8', '#f2b80c', '#3f7d5c', '#b0479c'];
+  return [...c, ...sup].slice(0, 5);
+}
+
 // ---------- Accueil Films et Séries ----------
+
+const recents = (mode, n) => { const out = []; for (const g of ordre(mode, null, 'ajout')) { if (!g.adulte) out.push(g); if (out.length === n) break; } return out; };
+// Films ou séries récents, bien notés, en français si possible.
+function aLaUne(mode, n) {
+  const bons = [], autres = [];
+  for (const g of ordre(mode, null, 'ajout').slice(0, 600)) {
+    if (g.adulte || !g.icon) continue;
+    if (!g.seul && g.note >= 6) bons.push(g); else if (autres.length < n) autres.push(g);
+    if (bons.length === n) break;
+  }
+  return [...bons, ...autres].slice(0, n);
+}
 
 function pageAccueil(mode) {
   const el = h('section', { class: 'page accueil', 'aria-label': NOMS[mode] });
-  const tete = h('header', { class: 'tete posee' }, h('button', { class: 'puce', onclick: () => { if (S.data[mode]) categories(mode); } }, 'Catégories', svg(ICO.bas)), h('b', null, NOMS[mode]), boutonsHaut());
-  const une = h('div', { class: 'une' }, h('div', { class: 'affichette vide' }));
-  const points = h('div', { class: 'points', 'aria-hidden': 'true' });
-  const rayons = h('div', { class: 'rayons' });
-  const seuil = h('i', { class: 'seuil' }); // l'en-tête se remplit dès que l'image est passée, avant que le titre n'arrive dessous
-  el.append(seuil, tete, une, points, rayons);
-  surveillerTete(el, tete, seuil);
+  const tete = h('header', { class: 'tete titree' }, h('h1', null, NOMS[mode]), h('div', { class: 'duo' }, h('button', { class: 'puce', onclick: () => { if (S.data[mode]) categories(mode); } }, 'Catégories', svg(ICO.bas)), h('button', { class: 'rond', 'aria-label': 'Ma liste et téléchargements', onclick: () => Nav.pousser(pageListe()) }, svg(ICO.liste))));
+  const place = h('div'), rayons = h('div', { class: 'rayons' });
+  el.append(tete, place, rayons);
   el.addEventListener('scroll', () => Affiches.defile(el.scrollTop), { passive: true });
-  const page = { el, titre: NOMS[mode], mode };
+  const page = { el, titre: NOMS[mode], mode, une: null };
   let io = null, donnees = null, reprise = null, signature = '', rangs = [], uneCle = '';
 
-  const remplirUne = (recents) => {
-    const bons = [], autres = [];
-    for (const g of recents) {
-      if (g.adulte || !g.icon) continue;
-      if (!g.seul && g.note >= 6) bons.push(g); else if (autres.length < 5) autres.push(g);
-      if (bons.length === 6) break;
-    }
-    const choix = [...bons, ...autres].slice(0, 6), cle = choix.map((g) => g.v[0].id + g.icon).join();
-    if (cle === uneCle && uneCle) return; // mêmes films à la une : rien ne bouge
-    const premiere = !uneCle;
+  const remplirUne = () => {
+    const l = aLaUne(mode, 14), cle = l.slice(0, 6).map((g) => g.v[0].key + g.icon).join();
+    if (page.une && cle === uneCle) return; // mêmes films à la une : rien ne bouge
     uneCle = cle;
-    une.replaceChildren(...choix.map(affichette));
-    devancer(une.children); // les six grandes affiches sont prêtes avant qu'on glisse
-    // Une capsule glisse d'un point à l'autre avec le doigt.
-    curseur = h('b');
-    points.replaceChildren(...(choix.length > 1 ? [h('span', { class: 'enfile' }, ...choix.map((_, i) => h('i', { class: i ? null : 'on' })), curseur)] : []));
-    une.scrollLeft = 0; vue = 0; glisser();
-    apparait(une, premiere ? 700 : 500);
-    apparait(points, 700);
+    const u = page.une = new Une(Pont, 4), t = S.data[mode];
+    place.replaceChildren(u.el);
+    u.choisir(l, () => S.data[mode] === t && page.une === u);
   };
-  let vue = 0, curseur = null, image = 0;
-  const glisser = () => { image = 0; if (curseur) curseur.style.transform = `translateX(${(une.scrollLeft / Math.max(1, une.clientWidth)) * 13}px)`; };
-  une.addEventListener('scroll', () => {
-    if (!image) image = requestAnimationFrame(glisser);
-    const k = Math.round(une.scrollLeft / Math.max(1, une.clientWidth)); if (k === vue) return; vue = k;
-    const rail = points.firstChild; if (rail) [...rail.querySelectorAll('i')].forEach((p, i) => p.classList.toggle('on', i === k));
-  }, { passive: true });
-
-  function affichette(g) {
-    const art = h('span', { class: 'image' }, h('span', { class: 'epele' }, g.name));
-    picture(art, g.icon, 'w780', sized(g.icon, 'w500'));
-    const meta = h('p', { class: 'meta' }, metaTextes(g, null).join(' · ')), lire = h('span'), liste = boutonListe(g);
-    const ouvrir = () => Nav.pousser(pageFiche(frais(g)), art);
-    const s = h('article', { class: 'affichette', style: `--teinte:${Teintes.known(g.icon) || '#1c1c21'}` },
-      h('button', { class: 'ouvrir', 'aria-label': `Voir la fiche de ${g.name}`, onclick: ouvrir }, h('span', { class: 'fondu' }, art)),
-      h('div', { class: 'socle' }, h('h1', { class: g.name.length > 26 ? 'long' : null }, g.name), meta,
-        h('div', { class: 'actions' }, h('button', { class: 'cta', onclick: () => jouer(frais(g)) }, svg(ICO.lire), lire), liste, h('button', { class: 'cta douce', onclick: ouvrir }, 'Fiche'))));
-    s.peindre = () => { lire.textContent = (g.mode === 'vod' ? started(g) : lastSeen(g)) ? 'Reprendre' : 'Lire'; liste.peindre(); };
-    s.peindre();
-    Teintes.of(g.icon).then((c) => { if (c) s.style.setProperty('--teinte', c); });
-    Infos.of(g.v[0]).then((i) => { meta.textContent = metaTextes(g, i).join(' · '); }).catch(() => {});
-    return s;
-  }
 
   const remplir = () => {
-    const premiere = !donnees, recents = ordre(mode, null, 'ajout');
+    const premiere = !donnees, neufs = recents(mode, 24);
     donnees = S.data[mode];
-    remplirUne(recents.slice(0, 600));
-    const neufs = []; for (const g of recents) { if (!g.adulte) neufs.push(g); if (neufs.length === 24) break; }
+    remplirUne();
     const voulus = [];
     if (neufs.length) voulus.push(['all', mode === 'vod' ? 'Ajoutés récemment' : 'Mises à jour récentes', neufs]);
     for (const c of S.cats[mode]) if (!c.adulte && c.pos.length >= 4) voulus.push([c.id, c.nom, Array.from(c.pos.subarray(0, 24), (i) => donnees[i])]);
@@ -438,7 +432,7 @@ function pageAccueil(mode) {
       rayons.replaceChildren(h('div', { class: 'vide-texte' }, h('p', null, 'Le serveur ne répond pas.'), h('button', { class: 'puce', onclick: attendre }, 'Réessayer')));
     } finally { clearInterval(dire); }
   };
-  page.entrer = () => { for (const a of une.children) if (a.peindre) a.peindre(); if (!S.data[mode]) attendre(); else if (donnees !== S.data[mode] && (!donnees || el.scrollTop < 40)) remplir(); else rayonReprise(); };
+  page.entrer = () => { if (page.une) page.une.rafraichir(); if (!S.data[mode]) attendre(); else if (donnees !== S.data[mode] && (!donnees || el.scrollTop < 40)) remplir(); else rayonReprise(); };
   page.maj = () => { if (!donnees || (Nav.page === page && el.scrollTop < 40) || Nav.page !== page) { if (S.data[mode]) remplir(); } };
   return page;
 }
@@ -449,7 +443,7 @@ async function jouer(g) {
   const v = pickVersion(g);
   Lecteur.debloquer();
   if (g.mode === 'vod') { const s = started(g); Lecteur.film(g, v, s ? s.p.t : 0); return; }
-  Lecteur.preparer(g.name);
+  Lecteur.preparer(g);
   try {
     const info = await Infos.of(v), n = nextEpisode(v, info.episodes);
     if (n) Lecteur.episode(g, v, n.ep, n.startAt); else { Lecteur.fermer(); toast('Aucun épisode disponible pour l’instant.'); }
@@ -526,8 +520,6 @@ function pageGrille(mode, cat, donnee) {
     items = liste();
     nombre.textContent = items.length ? plural(items.length, film ? 'film' : 'série') : '';
     vivante.remplir(items, vide);
-    const u = items.length && items[0].icon;
-    if (u) Teintes.of(u).then((c) => { if (c) el.style.setProperty('--teinte', c); });
   };
   remplir();
   return { el, titre, mode, partir: () => vivante.finir(), entrer: () => { if (!perso) return; const n = liste(); if (n.length !== items.length || n.some((g, i) => g !== items[i])) remplir(); }, maj: () => { if (el.scrollTop < 40 && !donnee) remplir(); } };
@@ -538,23 +530,28 @@ function pageGrille(mode, cat, donnee) {
 function pageFiche(g) {
   const serie = g.mode === 'series';
   let v = pickVersion(g), info = Infos.peek(v), io = null, parti = false;
-  const el = h('section', { class: 'page fiche', 'aria-label': g.name, style: `--teinte:${Teintes.known(g.icon) || '#1c1c21'}` });
-  const art = h('div', { class: 'image' }, h('span', { class: 'epele' }, g.name));
-  const haut = h('div', { class: 'haut fondu' }, art), nappe = h('div', { class: 'nappe' }), seuil = h('i', { class: 'seuil' });
+  const el = h('section', { class: 'page fiche', 'aria-label': g.name });
+  const art = h('div', { class: 'image' }, h('span', { class: 'epele' }, g.name)), fond = h('i', { class: 'pan-fond' }), nappe = h('div', { class: 'nappe' });
   // L'affiche de la grille, déjà en mémoire, sert tout de suite ; la version fine la remplace sans qu'on le voie.
   const im = picture(art, g.icon && sized(g.icon, 'w342'), 'w342', g.icon);
   if (im) { im.loading = 'eager'; im.decoding = 'sync'; const fine = sized(g.icon, 'w780'); if (fine !== im.src) setTimeout(() => { const t = new Image(); t.src = fine; t.decode().then(() => { if (im.isConnected) im.src = fine; }).catch(() => {}); }, 420); }
-  Teintes.of(g.icon).then((c) => { if (c) el.style.setProperty('--teinte', c); });
+  const h1 = h('h1', { class: 'grand-titre' }); Titre.ecrire(h1, g.name);
   const meta = h('p', { class: 'meta' }), resume = h('p', { class: 'resume' }), credits = h('p', { class: 'credits' }), actions = h('div', { class: 'actions hautes' }), versions = h('div', { class: 'versions' });
   const episodes = h('div', { class: 'episodes' }), suite = h('div', { class: 'suite' });
-  const corps = h('div', { class: 'corps' }, h('h1', { class: g.name.length > 26 ? 'long' : null }, g.name), meta, actions, versions, resume, credits, episodes, suite);
-  const tete = h('header', { class: 'tete posee' }, retour(), h('b', null, g.name));
-  el.append(nappe, seuil, tete, haut, corps);
+  const corps = h('div', { class: 'corps' }, h1, meta, actions, versions, resume, credits), seuil = h('i', { class: 'seuil' });
+  const pan = h('div', { class: 'pan' }, fond, art, corps, seuil), tete = h('header', { class: 'tete posee' }, retour(), h('b', null, g.name));
+  const colorer = (c) => Couleurs.poser(pan, c || Couleurs.de(g.name));
+  colorer(Teintes.known(g.icon));
+  Teintes.of(g.icon).then((c) => { if (c) colorer(c); });
+  el.append(nappe, tete, pan, episodes, suite);
   surveillerTete(el, tete, seuil);
+  let largeur = 0;
+  const ro = new ResizeObserver(() => { const w = corps.clientWidth; if (w && w !== largeur) { largeur = w; Titre.caler(h1, w, 118, 60); } });
+  ro.observe(corps);
   resume.addEventListener('click', () => resume.classList.toggle('ouvert'));
 
   const ecrire = () => {
-    meta.textContent = metaTextes(g, info).join(' · ');
+    meta.textContent = metaTextes(g, info).join(', ');
     resume.textContent = (info && info.plot) || plain(v.plot) || (info ? 'Pas de résumé pour ce titre.' : '');
     resume.classList.toggle('attend', !resume.textContent);
     const t = [info && info.by && `De ${info.by}`, info && info.cast && `avec ${info.cast}`].filter(Boolean).join(', ');
@@ -601,7 +598,7 @@ function pageFiche(g) {
     const image = h('span', { class: 'vue' }, h('span', { class: 'epele' }, e.num || ''));
     picture(image, e.still, 'w300');
     if (part > 0.01) image.append(h('span', { class: 'jauge' }, h('i', { style: `transform:scaleX(${part})` })));
-    const etat = [fmtDuration(e.duration || (p && p.d) || 0), part > 0.95 ? 'vu' : ''].filter(Boolean).join(' · ');
+    const etat = [fmtDuration(e.duration || (p && p.d) || 0), part > 0.95 ? 'vu' : ''].filter(Boolean).join(', ');
     return h('div', { class: 'ep' }, h('button', { class: 'ep-b', 'aria-label': `Lire l’épisode ${e.num}, ${titre}`, onclick: () => { Lecteur.debloquer(); Lecteur.episode(g, v, e, resumable(p) ? p.t : 0); } }, image,
       h('span', { class: 'ep-texte' }, h('b', null, e.num && !titre.startsWith('Épisode') ? `${e.num}. ${titre}` : titre), etat ? h('small', null, etat) : null)), boutonDl(() => dlEpisode(g, v, e)), e.plot ? h('span', { class: 'ep-resume' }, e.plot) : null);
   };
@@ -614,7 +611,7 @@ function pageFiche(g) {
     if (parti || v !== x) return;
     info = i;
     if (!i) { resume.classList.remove('attend'); if (serie) episodes.replaceChildren(h('div', { class: 'vide-texte' }, h('p', null, 'Impossible de charger les épisodes.'), h('button', { class: 'puce', onclick: charger }, 'Réessayer'))); return; }
-    if (art.classList.contains('nue') && i.posters.length) { art.classList.remove('nue'); picture(art, i.posters[0], 'w780', i.posters[1]); Teintes.of(i.posters[0]).then((c) => { if (c) el.style.setProperty('--teinte', c); }); }
+    if (art.classList.contains('nue') && i.posters.length) { art.classList.remove('nue'); picture(art, i.posters[0], 'w780', i.posters[1]); Teintes.of(i.posters[0]).then((c) => { if (c) colorer(c); }); }
     ecrire(); boutons();
     if (serie) lesEpisodes();
     for (const x of [resume, credits, episodes]) apparait(x, 360);
@@ -634,24 +631,24 @@ function pageFiche(g) {
   choix(); ecrire(); boutons();
   return {
     el, titre: g.name,
-    // L'affiche touchée s'agrandit jusqu'en haut de l'écran.
+    // L'affiche touchée s'envole jusqu'à sa place, et sa couleur s'ouvre derrière elle.
     zoom(tuile) {
-      const a = tuile.getBoundingClientRect(), b = art.getBoundingClientRect();
+      const a = tuile.getBoundingClientRect(), b = art.getBoundingClientRect(), p = fond.getBoundingClientRect();
       if (!a.width || !b.width || calme.matches) return null;
-      const k = a.width / b.width, rond = tuile.classList.contains('image') ? 0 : 8 / k; // grande affiche de l'accueil : déjà à sa place, la fiche se fond autour
+      const k = a.width / b.width, kh = a.height / k;
       el.style.background = 'transparent';
       tuile.style.visibility = 'hidden';
-      haut.classList.add('vole');
       anime(nappe, [{ opacity: 0 }, { opacity: 1 }], { duration: 320 });
-      if (rond) haut.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300, delay: 180, fill: 'backwards', easing: 'ease-out', pseudoElement: '::after' });
-      const vol = anime(art, [{ transform: `translate(${a.left - b.left}px, ${a.top - b.top}px) scale(${k})`, borderRadius: `${rond}px` }, { transform: 'none', borderRadius: '0px' }], { duration: 460, easing: GLISSE });
-      anime(corps, [{ transform: `translateY(${rond ? 120 : 0}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 460, easing: GLISSE });
-      for (const b of tete.querySelectorAll('.rond')) anime(b, [{ opacity: 0 }, { opacity: 1 }], { duration: 300, delay: 140, fill: 'backwards' }); // un par un : un groupe transparent perdrait son flou
-      return fini(vol).then(() => { el.style.background = ''; tuile.style.visibility = ''; haut.classList.remove('vole'); });
+      anime(fond, [{ transform: `translate(${a.left - p.left}px, ${a.top - p.top}px) scale(${a.width / p.width}, ${a.height / p.height})` }, { transform: 'none' }], { duration: 460, easing: GLISSE });
+      const vol = anime(art, [{ transform: `translate(${a.left - b.left}px, ${a.top - b.top - (b.height - kh) / 2 * k}px) scale(${k})` }, { transform: 'none' }], { duration: 460, easing: GLISSE });
+      monte([...corps.children].slice(1), { delay: 200, step: 45, y: 26, duration: 420 });
+      Titre.etirer(h1, 170);
+      for (const b of tete.querySelectorAll('.rond')) apparait(b, 300);
+      return fini(vol).then(() => { el.style.background = ''; tuile.style.visibility = ''; });
     },
     posee() { if (info) { if (serie) lesEpisodes(); } else charger(); voisins(); },
     entrer() { boutons(); if (serie && info) lesEpisodes(); },
-    partir() { parti = true; if (io) io.disconnect(); },
+    partir() { parti = true; ro.disconnect(); if (io) io.disconnect(); },
   };
 }
 
@@ -664,34 +661,41 @@ const Recentes = {
 };
 
 function logo(c) {
-  const net = c.name.replace(/\b(HD|FHD|UHD|4K|SD|HEVC|H265|RAW|50FPS)\b/gi, '').replace(/[^\p{L}\p{N}+ ]/gu, '').trim(), mots = net.split(/\s+/);
+  const net = nomNu(c.name).replace(/\b(HD|FHD|UHD|4K|SD|HEVC|H265|RAW|50FPS)\b/gi, '').replace(/[^\p{L}\p{N}+ ]/gu, '').trim(), mots = net.split(/\s+/);
   const box = h('span', { class: 'logo' }, h('span', { class: 'epele' }, net.length < 5 ? net : mots.length > 1 ? mots.map((m) => (/^\d+$/.test(m) ? m : m[0])).join('').slice(0, 4) : net.slice(0, 3)));
   picture(box, c.icon, 'w154');
   return box;
 }
 
-function pageTele() {
-  const el = h('section', { class: 'page tele', 'aria-label': 'Télé' });
-  const grand = h('div', { class: 'grand' }, h('h1', null, 'Télé')), tete = h('header', { class: 'tete' }, h('b', null, 'Télé'), boutonsHaut());
-  const corps = h('div');
-  el.append(tete, grand, corps);
-  surveillerTete(el, tete, grand);
-  // Chaque tuile dit ce qui passe et où en est le programme, dès qu'elle est à l'écran.
+// Grandes tuiles de chaînes : leur nom sur leur couleur, ce qui passe et où en est le programme, dès qu'elles sont à l'écran.
+function tuilesTele(racine) {
   let vue = null;
+  const vider = () => { if (vue) vue.disconnect(); vue = new IntersectionObserver((es) => { for (const x of es) { x.target.visible = x.isIntersecting; if (x.isIntersecting) Programmes.demander(x.target, x.target.chaine); } }, { root: racine }); };
+  vider();
   const tuile = (c, l) => {
-    const t = h('button', { class: 'chaine-t', onclick: () => { Lecteur.debloquer(); Lecteur.chaine(c, l); } }, logo(c), h('b', null, c.name), h('small'));
+    const nom = nomNu(c.name), face = Couleurs.poser(h('span', { class: 'tv-nom' + (nom.length > 9 ? ' long' : '') }, nom), livree(c) || Teintes.known(c.icon) || Couleurs.de(nom));
+    if (c.icon && !livree(c) && !Teintes.known(c.icon)) Teintes.of(c.icon).then((x) => { if (x && x !== '#4a4d55') Couleurs.poser(face, x); });
+    const t = h('button', { class: 'chaine-t', 'aria-label': `Regarder ${c.name}`, onclick: () => { Lecteur.debloquer(); Lecteur.chaine(c, l); } }, face, h('b', null, c.name), h('small'));
     t.chaine = c;
     vue.observe(t);
     return t;
   };
+  return { tuile, vider };
+}
+
+function pageTele() {
+  const el = h('section', { class: 'page tele', 'aria-label': 'Télé' });
+  const tete = h('header', { class: 'tete titree' }, h('h1', null, 'Télé'), boutonsHaut());
+  const corps = h('div');
+  el.append(tete, corps);
+  const { tuile, vider } = tuilesTele(el);
   const tuiles = (titre, l) => (l.length ? h('section', { class: 'rayon chaines' }, h('h2', null, h('span', null, titre)), h('div', { class: 'rangee' }, ...l.map((c) => tuile(c, l)))) : null);
   const remplir = () => {
-    if (vue) vue.disconnect();
-    vue = new IntersectionObserver((es) => { for (const x of es) { x.target.visible = x.isIntersecting; if (x.isIntersecting) Programmes.demander(x.target, x.target.chaine); } }, { root: el });
+    vider();
     const favoris = [...favs.live].map((id) => S.byId.live.get(id)).filter(Boolean);
-    corps.replaceChildren(...[tuiles('Favoris', favoris), tuiles('Regardées récemment', Recentes.liste())].filter(Boolean),
+    corps.replaceChildren(...[tuiles('Favoris', favoris), tuiles('Regardées récemment', Recentes.liste()), favoris.length ? null : tuiles('En ce moment', (S.data.live || []).filter((c) => !c.rubrique).slice(0, 14))].filter(Boolean),
       h('h2', { class: 'intertitre' }, 'Catégories'),
-      h('div', { class: 'choix plat' }, h('button', { onclick: () => Nav.pousser(pageChaines('all')) }, h('span', null, 'Toutes les chaînes'), h('em', null, fmtNum((S.data.live || []).filter((c) => !c.rubrique).length))),
+      h('div', { class: 'choix plat rond-l' }, h('button', { onclick: () => Nav.pousser(pageChaines('all')) }, h('span', null, 'Toutes les chaînes'), h('em', null, fmtNum((S.data.live || []).filter((c) => !c.rubrique).length))),
         ...S.cats.live.map((c) => h('button', { onclick: () => Nav.pousser(pageChaines(c.id)) }, h('span', null, c.nom), h('em', null, fmtNum(c.pos.length))))));
   };
   const attendre = async () => {
@@ -773,28 +777,34 @@ function pageChaines(cat) {
 
 function pageRecherche() {
   const el = h('section', { class: 'page recherche', 'aria-label': 'Recherche' });
-  const champ = h('input', { type: 'search', class: 'champ', placeholder: 'Films, séries, chaînes', 'aria-label': 'Rechercher', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'search', autocomplete: 'off' });
+  const champ = h('input', { type: 'search', class: 'champ', placeholder: 'Film, série ou chaîne', 'aria-label': 'Rechercher', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'search', autocomplete: 'off' });
   const effacer = h('button', { type: 'button', class: 'effacer', 'aria-label': 'Effacer', hidden: true }, svg(ICO.croix));
-  const trouve = h('div', { class: 'trouve' });
+  const trouve = h('div', { class: 'trouve' }), compris = h('div', { class: 'compris' });
   const form = h('form', { class: 'barre-recherche', role: 'search', onsubmit: (e) => { e.preventDefault(); champ.blur(); noter(); } }, h('div', { class: 'champ-boite' }, champ, effacer));
-  el.append(form, trouve);
+  el.append(form, compris, trouve);
   let timer = 0, q = '', tour = 0;
   const cle = () => 'cherches:' + acct();
   const noter = () => { if (q.length > 1) store.set(cle(), [q, ...store.get(cle(), []).filter((x) => norm(x) !== norm(q))].slice(0, 8)); };
   const accueil = () => {
     const l = store.get(cle(), []);
-    trouve.replaceChildren(l.length ? h('h2', { class: 'intertitre' }, 'Dernières recherches') : h('p', { class: 'vide-texte' }, 'Un mot du titre suffit, sans les accents.'),
-      h('div', { class: 'choix plat' }, ...l.map((x) => h('button', { onclick: () => { champ.value = x; lancer(); } }, h('span', null, x)))));
+    compris.replaceChildren();
+    trouve.replaceChildren(h('h2', { class: 'intertitre' }, 'Dites ce que vous cherchez'), h('div', { class: 'essais' }, ...Idees.exemples().map((t) => h('button', { class: 'puce', onclick: () => { champ.value = t; lancer(); } }, t))),
+      l.length ? h('h2', { class: 'intertitre' }, 'Dernières recherches') : '', h('div', { class: 'choix plat' }, ...l.map((x) => h('button', { onclick: () => { champ.value = x; lancer(); } }, h('span', null, x)))));
   };
   const lancer = async () => {
     q = champ.value.trim();
     effacer.hidden = !champ.value;
     const t = ++tour;
     if (!q) { accueil(); return; }
+    // Ce qui a été compris s'enlève d'un appui ; ce qui peut préciser s'ajoute de même.
+    const lu = Idees.lire(q), relancer = (x) => { champ.value = x; lancer(); };
+    compris.replaceChildren(...lu.filtres.map((f) => h('button', { class: 'puce mis', 'aria-label': `Enlever ${f.nom}`, onclick: () => relancer(Idees.sans(lu, f)) }, f.nom, svg(ICO.croix))), ...Idees.preciser(lu).map((f) => h('button', { class: 'puce', onclick: () => relancer(`${q} ${f.texte}`) }, f.nom)));
+    compris.scrollLeft = 0;
     const rows = [];
     let attend = false;
     for (const [mode, un, des] of [['vod', 'film', 'films'], ['series', 'série', 'séries'], ['live', 'chaîne', 'chaînes']]) {
-      const hits = chercher(mode, q);
+      const titres = mode === 'live' ? Idees.chaines(lu) : Idees.parTitre(mode, lu), envie = Idees.comprendre(mode, lu), deja = new Set(envie || []);
+      const hits = titres && (deja.size ? [...envie, ...titres.filter((g) => !deja.has(g))] : titres); // une envie comprise passe devant
       if (!hits) { attend = true; loadMode(mode).then(() => { if (t === tour) lancer(); }).catch(() => {}); continue; }
       if (!hits.length) continue;
       const titre = plural(hits.length, un, des);
@@ -807,13 +817,13 @@ function pageRecherche() {
         rows.push(r);
       }
     }
-    trouve.replaceChildren(...(rows.length ? rows : [h('p', { class: 'vide-texte' }, attend ? 'Recherche…' : 'Aucun résultat. Essayez avec un seul mot du titre.')]));
+    trouve.replaceChildren(...(rows.length ? rows : [h('p', { class: 'vide-texte' }, attend ? 'Recherche…' : 'Aucun résultat. Un seul mot du titre suffit, ou une envie : « comédie années 90 ».')]));
     el.scrollTop = 0;
   };
   champ.addEventListener('input', () => { clearTimeout(timer); effacer.hidden = !champ.value; timer = setTimeout(lancer, 180); });
   effacer.addEventListener('click', () => { champ.value = ''; lancer(); champ.focus(); });
   trouve.addEventListener('click', (e) => { if (e.target.closest('.carte')) noter(); }, true);
-  return { el, titre: 'Recherche', entrer: () => { if (!q) accueil(); }, deuxieme: () => { el.scrollTop = 0; champ.focus(); } };
+  return { el, titre: 'Recherche', entrer: () => { if (!q) accueil(); }, chercher: (x) => { champ.value = x; lancer(); }, deuxieme: () => { el.scrollTop = 0; champ.focus(); } };
 }
 
 // ---------- Compte ----------

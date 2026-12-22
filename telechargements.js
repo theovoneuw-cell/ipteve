@@ -145,12 +145,9 @@ function boutonDl(quoi) {
   return b;
 }
 
-function pageTelechargements() {
-  const el = h('section', { class: 'page telechargements', 'aria-label': 'Téléchargements' });
-  const place = h('span'), grand = h('div', { class: 'grand' }, h('h1', null, 'Téléchargés'), place), tete = h('header', { class: 'tete' }, retour(), h('b', null, 'Téléchargés'));
+// Ce qui est gardé dans l'iPhone, affiché dans « Ma liste ».
+function listeTelechargements() {
   const liste = h('div', { class: 'dl-liste' });
-  el.append(tete, grand, liste);
-  surveillerTete(el, tete, grand);
   const lignes = new Map();
   const ligne = (d) => {
     const image = h('span', { class: 'tuile' }, h('span', { class: 'epele' }, d.titre)), etat = h('small'), jauge = h('span', { class: 'jauge' }, h('i'));
@@ -166,15 +163,15 @@ function pageTelechargements() {
       lignes.clear();
       for (const d of tous) lignes.set(d.cle, ligne(d));
       liste.replaceChildren(...(tous.length ? lignes.values() : [h('p', { class: 'vide-texte' }, 'Rien pour l’instant. Le bouton avec la flèche, sur une fiche ou un épisode, garde le titre dans l’iPhone.')]),
-        ...(tous.length ? [h('p', { class: 'note' }, 'Un titre téléchargé se regarde sans utiliser votre abonnement. Pour ouvrir l’appli, l’iPhone a besoin d’internet un instant : avant un vol, ouvrez-la et laissez-la en arrière-plan.')] : []));
+        ...(tous.length ? [h('p', { class: 'note poids' }), h('p', { class: 'note' }, 'Un titre téléchargé se regarde sans utiliser votre abonnement. Pour ouvrir l’appli, l’iPhone a besoin d’internet un instant : avant un vol, ouvrez-la et laissez-la en arrière-plan.')] : []));
     }
     for (const r of lignes.values()) r.peindre();
     const n = tous.reduce((a, d) => a + (d.recu || 0), 0);
-    place.textContent = n ? fmtSize(n) : '';
+    const note = liste.querySelector('.poids'); if (note) note.textContent = n ? `${fmtSize(n)} utilisés dans l’iPhone.` : '';
   };
   Telechargements.ecouter(liste, peindre);
   peindre();
-  return { el, titre: 'Téléchargés', entrer: peindre };
+  return { el: liste, peindre };
 }
 
 // ---------- Un abonnement, deux appareils ----------
