@@ -49,6 +49,16 @@ L.poserForme = () => {
   L.bPlein.hidden = !direct || !portrait.matches;
   L.bZoom.hidden = direct && portrait.matches && !L.plein;
 };
+// Hauteur de la caméra, mesurée téléphone droit et retenue : couché, iOS ne la donne pas toujours.
+const marge = (c) => { const d = h('div', { style: `position:fixed;visibility:hidden;height:env(safe-area-inset-${c},0px)` }); document.body.append(d); const v = d.offsetHeight; d.remove(); return v; };
+L.mesurer = () => {
+  if (portrait.matches) { const m = marge('top'); if (m > 40) store.set('ilot', m); }
+  document.documentElement.style.setProperty('--ilot', `${store.get('ilot', 0)}px`);
+  if (L.o && !portrait.matches && video.videoHeight) store.set('mesure', { marges: ['top', 'right', 'bottom', 'left'].map(marge), ecran: [innerWidth, innerHeight], angle: window.orientation, r: L.scene.style.getPropertyValue('--r'), classes: L.el.className, gauche: getComputedStyle(video).left, largeur: getComputedStyle(video).width });
+};
+portrait.addEventListener('change', () => setTimeout(L.mesurer, 700));
+video.addEventListener('playing', () => L.mesurer());
+setTimeout(L.mesurer, 1200);
 portrait.addEventListener('change', () => L.poserForme());
 window.addEventListener('orientationchange', () => L.poserForme());
 // Une image très large passerait sous la caméra : la feuille de style la range à côté, d'après ses proportions.

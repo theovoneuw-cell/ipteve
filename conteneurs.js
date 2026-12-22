@@ -428,6 +428,14 @@ function* unites(d) {
   }
   if (debut >= 0 && debut < n) yield d.subarray(debut, n);
 }
+// Ces octets commencent-ils par le début d'une image (séparateur, réglages, ou première tranche) ?
+function commenceImage(d) {
+  let i = 0;
+  while (i < 8 && d[i] === 0) i++;
+  if (i < 2 || d[i] !== 1 || d.length < i + 3) return false;
+  const k = d[i + 1] & 31;
+  return (k >= 6 && k <= 9) || (k >= 1 && k <= 5 && (d[i + 2] & 0x80) !== 0);
+}
 const TAILLES_AC3 = [[64, 69, 96], [64, 70, 96], [80, 87, 120], [80, 88, 120], [96, 104, 144], [96, 105, 144], [112, 121, 168], [112, 122, 168], [128, 139, 192], [128, 140, 192], [160, 174, 240], [160, 175, 240], [192, 208, 288], [192, 209, 288], [224, 243, 336], [224, 244, 336], [256, 278, 384], [256, 279, 384], [320, 348, 480], [320, 349, 480], [384, 417, 576], [384, 418, 576], [448, 487, 672], [448, 488, 672], [512, 557, 768], [512, 558, 768], [640, 696, 960], [640, 697, 960], [768, 835, 1152], [768, 836, 1152], [896, 975, 1344], [896, 976, 1344], [1024, 1114, 1536], [1024, 1115, 1536], [1152, 1253, 1728], [1152, 1254, 1728], [1280, 1393, 1920], [1280, 1394, 1920]];
 const LANGUE_TS = (b) => LATIN(b).replace(/\0/g, '').trim() || 'und';
 
@@ -455,14 +463,14 @@ class Ts {
         const charge = k.subarray(o);
         if (pid === 0 && debut && pmt < 0) { const t = charge.subarray(1 + charge[0]); for (let j = 8; j + 4 <= 3 + (((t[1] & 15) << 8) | t[2]) - 4; j += 4) { const prog = (t[j] << 8) | t[j + 1]; if (prog) { pmt = ((t[j + 2] & 31) << 8) | t[j + 3]; break; } } continue; }
         if (pid === pmt && debut && !flux) { flux = this.lirePmt(charge.subarray(1 + charge[0])); continue; }
-        if (flux && flux.has(pid)) this.accumuler(pid, debut, charge, (pes) => { const piste = flux.get(pid); if (this.origine == null && pes.pts != null) this.origine = pes.pts; if (!config.has(pid)) this.apprendre(piste, pes, config); });
+        if (flux && flux.has(pid)) this.accumuler(pid, debut, charge, (pes) => { const piste = flux.get(pid); if (this.origine == null && pes.pts != null) this.origine = pes.pts; if (!config.has(pid)) this.assembler(piste, pes, (x) => { if (!config.has(pid)) this.apprendre(piste, x, config); }); });
       }
       p += b.length - (b.length % this.pas);
       if (flux && [...flux.values()].every((x) => config.has(x.pid) || x.type === 'texte' || !x.codec)) break;
     }
     if (!flux) throw Object.assign(new Error('format'), { format: 'inconnu' });
     for (const x of flux.values()) if (x.type !== 'texte' && (config.has(x.pid) || !x.codec)) this.pistes.push(x);
-    this.pes.clear();
+    this.oublier();
     this.debutOctets = 0;
     this.pos = 0;
     return { duree: this.duree, pistes: this.pistes };
@@ -530,7 +538,7 @@ class Ts {
   accumuler(pid, debut, charge, fini) {
     let e = this.pes.get(pid);
     if (debut) {
-      if (e && e.morceaux.length) this.sortir(e, fini);
+      if (e && e.morceaux.length) this.sortir(e, fini, (charge[7] & 0x80) !== 0 && commenceImage(charge.subarray(9 + charge[8])));
       if (charge[0] !== 0 || charge[1] !== 0 || charge[2] !== 1) { this.pes.delete(pid); return; }
       const drap = charge[7], tete = 9 + charge[8], lire = (o) => ((charge[o] & 0x0e) * 2 ** 29) + (charge[o + 1] << 22) + ((charge[o + 2] & 0xfe) << 14) + (charge[o + 3] << 7) + (charge[o + 4] >> 1);
       const pts = drap & 0x80 ? lire(9) : null, dts = drap & 0x40 ? lire(14) : pts;
@@ -538,10 +546,37 @@ class Ts {
       this.pes.set(pid, e);
     } else if (e) e.morceaux.push(charge);
   }
-  sortir(e, fini) {
+  // « net » : le paquet suivant commence sur une nouvelle image, celui-ci finit donc la sienne.
+  sortir(e, fini, net = true) {
     const data = e.morceaux.length === 1 ? e.morceaux[0].slice() : coller(...e.morceaux);
     e.morceaux = [];
-    fini({ pts: e.pts, dts: e.dts, data, octets: e.octets });
+    fini({ pts: e.pts, dts: e.dts, data, octets: e.octets, net });
+  }
+  oublier() { this.pes.clear(); for (const p of [...this.pistes, ...this.choix.values()]) { p.reste = null; p.tampon = null; } }
+  // Une image par paquet le plus souvent. Certains fichiers les coupent n'importe où : la fin d'une image est alors au début du paquet suivant.
+  // L'heure d'un paquet est celle de la première image qui y commence.
+  assembler(p, x, fini) {
+    const t = p.tampon;
+    if (p.type !== 'video' || (!t && x.net && commenceImage(x.data))) { fini(x); return; }
+    const d = t ? coller(t.data, x.data) : x.data, limite = t ? t.data.length : 0;
+    let i = t ? t.vu : 0, im = t ? t.im : null, a = 0, ancienne = t ? t.heure : null, neuve = x.pts != null ? { pts: x.pts, dts: x.dts, octets: x.octets } : null;
+    for (; i + 4 < d.length; i++) {
+      if (d[i] !== 0 || d[i + 1] !== 0 || d[i + 2] !== 1) continue;
+      const k = d[i + 3] & 31, tranche = k >= 1 && k <= 5;
+      if ((!im || im.tranche) && ((k >= 6 && k <= 9) || (tranche && (d[i + 4] & 0x80)))) {
+        let h = null;
+        if (i < limite && ancienne) { h = ancienne; ancienne = null; } else if (neuve) { h = neuve; neuve = null; }
+        if (h) { // sans heure à elle, c'est la seconde moitié d'une image entrelacée : elle reste avec la première
+          if (im) fini({ ...im.heure, data: d.slice(a, i) });
+          im = { heure: h, tranche: false }; a = i;
+        }
+      }
+      if (im && tranche) im.tranche = true;
+      i += 2;
+    }
+    if (x.net) { if (im) fini({ ...im.heure, data: d.slice(a) }); p.tampon = null; return; }
+    if (!im) a = Math.max(0, d.length - 4);
+    p.tampon = { data: d.slice(a), vu: Math.max(0, i - a), im, heure: neuve || (im ? null : ancienne) };
   }
   // Heure en secondes depuis le début du film ; les horloges TS repartent de zéro toutes les 26 heures.
   heureDe(x) {
@@ -577,7 +612,7 @@ class Ts {
     return null;
   }
   async placer(t) {
-    this.file = []; this.pes.clear(); this.premiere = true;
+    this.file = []; this.oublier(); this.premiere = true;
     if (t <= 0.5) { this.pos = 0; this.approx = false; return; }
     const duree = this.duree || this.dureeEstimee();
     // Taille du fichier inconnue (l'iPhone ne voit pas cet en-tête chez un autre site) : on l'estime au débit du début.
@@ -614,7 +649,7 @@ class Ts {
       const b = this.src.vue(this.pos, this.pas * 64) || await this.src.lire(this.pos, this.pas * 64);
       if (b.length < this.pas) {
         // Fin du fichier : les derniers paquets partent tels quels.
-        for (const e of [...this.pes.values()]) if (e.morceaux.length) this.sortir(e, (x) => this.decouper(this.choix.get(e.pid), x));
+        for (const e of [...this.pes.values()]) if (e.morceaux.length) this.sortir(e, (x) => { const q = this.choix.get(e.pid); if (q) this.assembler(q, x, (y) => this.decouper(q, y)); });
         this.pes.clear();
         return this.file.length ? this.file.shift() : null;
       }
@@ -626,7 +661,7 @@ class Ts {
         const af = (k[3] >> 4) & 3; let o = 4; if (af & 2) o += 1 + k[4];
         if (!(af & 1) || o >= 188) continue;
         this.octets = this.pos + i;
-        this.accumuler(pid, (k[1] & 64) !== 0, k.subarray(o), (x) => this.decouper(piste, x));
+        this.accumuler(pid, (k[1] & 64) !== 0, k.subarray(o), (x) => this.assembler(piste, x, (y) => this.decouper(piste, y)));
       }
       this.pos += b.length - (b.length % this.pas);
     }

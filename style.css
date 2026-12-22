@@ -402,7 +402,7 @@ img.net { transition: none !important; }
 /* ---------- Lecteur ---------- */
 
 #lecteur { position: fixed; inset: 0 0 auto; height: var(--ecran); z-index: 30; background: #000; overflow: hidden; -webkit-user-select: none; user-select: none; }
-.scene { position: absolute; inset: 0; --camera: env(safe-area-inset-left, 0px); --sg: env(safe-area-inset-left, 0px); --sd: env(safe-area-inset-right, 0px); --sh: env(safe-area-inset-top, 0px); --sb: env(safe-area-inset-bottom, 0px); container-type: size; }
+.scene { position: absolute; inset: 0; --camera: max(env(safe-area-inset-left, 0px), var(--ilot, 0px)); --sg: env(safe-area-inset-left, 0px); --sd: env(safe-area-inset-right, 0px); --sh: env(safe-area-inset-top, 0px); --sb: env(safe-area-inset-bottom, 0px); container-type: size; }
 /* Couché par programme : le haut de l'image est à droite du téléphone, comme quand on le tourne. */
 .couche .scene { inset: auto; left: 100%; top: 0; width: var(--ecran); height: 100vw; transform: rotate(90deg); transform-origin: 0 0; --camera: env(safe-area-inset-top, 0px); --sg: env(safe-area-inset-top, 0px); --sd: env(safe-area-inset-bottom, 0px); --sh: 0px; --sb: 0px; }
 .enhaut .scene { bottom: auto; top: env(safe-area-inset-top, 0px); height: 56.25vw; --sh: 0px; --sb: 0px; }
