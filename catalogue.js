@@ -55,6 +55,12 @@ function garderFrancais(mode, items, cats) {
   return { items: utiles, ailleurs: new Set(cats.filter((c) => langues.get(c.id) === 'autre').map((c) => c.id)) };
 }
 
+// Copies filmées au cinéma (CAM, TS…) : jamais montrées. Le nom le dit, ou la rubrique (« FILMS CAM »).
+function sansCam(items, cats) {
+  const camees = new Set(cats.filter((c) => /\b(?:(?:HD|HQ)?[ -]?CAM(?:RIP)?|HDTS|TELESYNC)\b/i.test(c.brut)).map((c) => c.id));
+  return items.filter((x) => { if (!x) return false; const l = catsDe(x); return !(l.length && l.every((c) => camees.has(c))) && !Titres.analyser(x.name || x.title, '').cam; });
+}
+
 // Films et séries : une fiche par œuvre, avec ses versions.
 function regrouper(mode, items) {
   const serie = mode === 'series';
@@ -145,6 +151,7 @@ onmessage = ({ data: { mode, n, cats, items, francais } }) => {
     let lesCats = categories(lire(cats)), bruts = liste(lire(items));
     const tri = francais ? garderFrancais(mode, bruts, lesCats) : null, adultes = new Set(lesCats.filter((c) => c.adulte).map((c) => c.id));
     if (tri) bruts = tri.items;
+    if (mode !== 'live') bruts = sansCam(bruts, lesCats);
     const tout = mode === 'live' ? chaines(bruts) : regrouper(mode, bruts);
     if (adultes.size) for (const g of tout) if (g.cats.some((c) => adultes.has(c))) g.adulte = true;
     if (tri) lesCats = lesCats.filter((c) => !tri.ailleurs.has(c.id));

@@ -20,7 +20,7 @@ const Titres = (() => {
   const QUALITES = {
     '4K': '4K', UHD: '4K', '2160P': '4K', '4KL': '4K Light', '4KLIGHT': '4K Light', HDR: '', HDR10: '', DV: '', HEVC: '', H265: '', X265: '', X264: '',
     FHD: '', '1080P': '', HD: '', HDL: '', HDLIGHT: '', '720P': '', SD: '', HQ: '', LQ: '', '3D': '3D', IMAX: 'IMAX',
-    CAM: 'CAM', HDCAM: 'CAM', TS: 'CAM', HDTS: 'CAM', TC: 'CAM', WEB: '', WEBRIP: '', WEBDL: '', BLURAY: '', BDRIP: '', DVDRIP: '', HDRIP: '',
+    CAM: 'CAM', HDCAM: 'CAM', HQCAM: 'CAM', CAMRIP: 'CAM', HDCAMRIP: 'CAM', TS: 'CAM', HDTS: 'CAM', TELESYNC: 'CAM', TC: 'CAM', HDTC: 'CAM', WEB: '', WEBRIP: '', WEBDL: '', BLURAY: '', BDRIP: '', DVDRIP: '', HDRIP: '',
   };
   const PLATEFORMES = new Set(['NF', 'AMZ', 'DSNP', 'D+', 'A+', 'P+', 'HMAX', 'OCS', 'TOP', 'NEW', 'VIP']);
   // Après un deux-points, seuls ces codes sont sûrs : « IT: Chapter Two » est un titre.
@@ -113,7 +113,7 @@ const Titres = (() => {
       return ' ';
     });
     for (let i = 0; i < 3; i++) {
-      const m = /\s+(VOSTFR|VOST|TRUEFRENCH|FRENCH|MULTI(?:[- ]?SUBS?)?|VFF|VFQ|VF|4KL(?:IGHT)?|4K|UHD|FHD|HDCAM|HDTS|1080p|2160p|720p)\s*$/.exec(s);
+      const m = /\s+(VOSTFR|VOST|TRUEFRENCH|FRENCH|MULTI(?:[- ]?SUBS?)?|VFF|VFQ|VF|4KL(?:IGHT)?|4K|UHD|FHD|CAMRIP|HDCAM|CAM|HDTS|TELESYNC|1080p|2160p|720p)\s*$/.exec(s);
       if (!m || m.index < 1) break;
       note(/^MULTI/.test(m[1]) ? 'MULTI' : cle(m[1]));
       s = s.slice(0, m.index);
@@ -124,7 +124,7 @@ const Titres = (() => {
     // « FR - … VOST » : le code de tête dit seulement que le rayon est français.
     const langue = langues.includes('VOST') ? 'VOST' : langues.includes('Multi') ? 'Multi' : langues.includes('VFQ') ? 'VFQ' : langues[0] || '';
     const qualite = codes.filter(estQualite).map((c) => QUALITES[c]).find(Boolean) || '';
-    return { titre, annee, langue, version: [langue, qualite].filter(Boolean).join(' ') };
+    return { titre, annee, langue, version: [langue, qualite].filter(Boolean).join(' '), cam: codes.some((c) => QUALITES[c] === 'CAM') };
   }
 
   const SIGLES = new Set('TV HD UHD FHD SD 4K 8K 3D VF VO VOST VOSTFR SF USA UK US UFC NBA NFL NHL MLB MMA WWE DC HBO BBC RMC M6 TF1 OCS PPV VIP RTL CNN F1 XXX ABC NBC CBS FOX ESPN TNT AMC'.split(' '));
