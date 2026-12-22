@@ -43,18 +43,32 @@ L.poserForme = () => {
   L.el.classList.toggle('couche', couche);
   L.el.classList.toggle('est-direct', Boolean(direct));
   L.el.classList.toggle('enhaut', Boolean(direct) && portrait.matches && !L.plein);
+  L.el.classList.toggle('camera-d', !portrait.matches && (window.orientation === -90 || Boolean(screen.orientation && screen.orientation.angle === 270)));
   L.bDebout.hidden = direct || !portrait.matches;
   L.bPlein.hidden = !direct || !portrait.matches;
   L.bZoom.hidden = direct && portrait.matches && !L.plein;
 };
 portrait.addEventListener('change', () => L.poserForme());
+window.addEventListener('orientationchange', () => L.poserForme());
+// Une image très large passerait sous la caméra : la feuille de style la range à côté, d'après ses proportions.
+for (const e of ['loadedmetadata', 'resize']) video.addEventListener(e, () => { if (video.videoHeight) L.scene.style.setProperty('--r', (video.videoWidth / video.videoHeight).toFixed(4)); });
+
+// En lecture, iOS allonge sa pastille noire par-dessus l'image. Le mode « transient » l'évite, mais le son suit alors le bouton silencieux de l'iPhone.
+// Hors de l'appli (vignette, téléchargement écran verrouillé), il faut le mode normal.
+L.reglerSon = () => {
+  const s = navigator.audioSession, mode = L.o && !L.enVignette() && !store.get('son-toujours', false) ? 'transient' : 'auto';
+  try { if (s && s.type !== mode) s.type = mode; } catch {}
+};
+video.addEventListener('webkitpresentationmodechanged', () => L.reglerSon());
 
 L.montrer = (reste) => {
   L.el.classList.add('actif');
   clearTimeout(L.cache);
   if (!reste && !video.paused) L.cache = setTimeout(() => { if (!video.paused && !L.tire && L.etat.hidden) L.el.classList.remove('actif'); }, 3400);
 };
+let roueTimer = 0;
 L.dire = (texte, roue, ...actions) => {
+  clearTimeout(roueTimer);
   if (!texte && !roue) { L.etat.hidden = true; return; }
   const cle = texte.replace(/\d+ s/, '') + actions.map((a) => a[0]).join();
   if (!L.etat.hidden && L.etat.dataset.cle === cle) { const p = L.etat.querySelector('p'); if (p) p.textContent = texte; return; }
@@ -62,6 +76,9 @@ L.dire = (texte, roue, ...actions) => {
   L.etat.replaceChildren(...[roue ? h('i', { class: 'roue', 'aria-hidden': 'true' }) : null, texte ? h('p', null, texte) : null, actions.length ? h('div', { class: 'choix-etat' }, ...actions.map(([nom, f]) => h('button', { class: 'puce', onclick: (e) => { e.stopPropagation(); f(); } }, nom))) : null].filter(Boolean));
   L.etat.hidden = false;
 };
+
+// La roue seule n'apparaît que si l'attente dure : un saut déjà prêt ne la fait pas clignoter.
+L.patienterImage = () => { clearTimeout(roueTimer); roueTimer = setTimeout(() => { if (L.o && L.etat.hidden && video.readyState < 3) L.dire('', true); }, 260); };
 
 // Un doigt : montre ou cache les commandes. Deux appuis rapides à gauche ou à droite : recule ou avance.
 let dernierAppui = 0, coteAppui = 0, appuiTimer = 0;
@@ -85,6 +102,7 @@ L.allerA = (t) => {
   t = borne(t, 0, d ? d - 1 : t);
   L.vise = t;
   L.suite.hidden = true;
+  if (!L.tampons && !L.modeNatif && L.o && L.o.genre !== 'direct') { L.depart = t; L.peindre(); return; }
   if (L.ms && L.ms.readyState === 'ended' && !L.dedans(t)) L.ms.duration = L.ms.duration;
   video.currentTime = t;
   L.peindre();
@@ -103,6 +121,7 @@ L.sauter = (s, discret) => {
 };
 L.basculer = () => {
   if (!L.o || !L.etat.hidden && L.coupe && Relais.autre) return;
+  L.reveil = false;
   if (video.paused) { L.veutLire = true; if (!Telechargements.fini(L.o.cle)) Relais.prendre(); L.reposer(false); if (video.ended) L.allerA(0); if (L.o.genre === 'direct' && L.coupe) { L.ouvrirDirect(); return; } video.play().catch(() => {}); } else { L.veutLire = false; video.pause(); }
 };
 L.peindre = () => {
@@ -127,15 +146,20 @@ L.barre.addEventListener('pointercancel', lacher);
 
 // ---------- Vidéo ----------
 
-video.addEventListener('play', () => { L.el.classList.add('joue'); L.montrer(); L.mediaEtat(); });
-video.addEventListener('pause', () => { L.el.classList.remove('joue'); L.montrer(true); L.noter(true); L.mediaEtat(); clearTimeout(L.pauseTimer); if (L.o) L.pauseTimer = setTimeout(() => { if (video.paused) { L.reposer(true); Relais.rendre(); } }, 60000); });
-video.addEventListener('playing', () => { L.parti = true; L.essaisDirect = 0; if (!L.souci) L.dire(''); L.montrer(); clearTimeout(L.pauseTimer); });
-video.addEventListener('waiting', () => { if (L.o && !L.souci) L.dire('', true); });
-video.addEventListener('seeked', () => { L.vise = null; L.peindre(); if (video.readyState >= 3 && !L.souci) L.dire(''); });
-video.addEventListener('canplay', () => { if (!L.souci && L.o) { L.dire(''); if (L.veutLire && video.paused) video.play().catch(() => L.demanderAppui()); } });
+video.addEventListener('play', () => { if (L.reveil) return; L.reposer(false); if (L.o && !Relais.pris && !Telechargements.fini(L.o.cle)) Relais.prendre(); L.el.classList.add('joue'); L.montrer(); L.mediaEtat(); });
+// Une minute de pause : la connexion est rendue.
+L.patienter = () => { clearTimeout(L.pauseTimer); if (L.o) L.pauseTimer = setTimeout(() => { if (video.paused) { L.reposer(true); Relais.rendre(); } }, 60000); };
+video.addEventListener('pause', () => { if (L.reveil) return; L.el.classList.remove('joue'); L.montrer(true); L.noter(true); L.mediaEtat(); L.patienter(); });
+video.addEventListener('playing', () => { clearTimeout(L.pauseTimer); L.souci = null; L.dire(''); if (L.reveil) { L.reveil = false; return; } if (!L.parti) L.prevenir(); L.parti = true; L.essaisDirect = 0; L.montrer(); });
+video.addEventListener('waiting', () => { if (L.o && !L.souci) L.patienterImage(); });
+video.addEventListener('seeked', () => { L.vise = null; L.peindre(); if (video.readyState >= 3 && !L.souci) L.dire(''); L.lancer(); });
+video.addEventListener('loadedmetadata', () => L.caler());
+video.addEventListener('canplay', () => { if (!L.o) return; if (L.o.genre !== 'direct') L.souci = null; if (!L.souci) { L.dire(''); L.lancer(); } });
 video.addEventListener('timeupdate', () => { if (!L.o) return; L.peindre(); L.ecrireSousTitre(); L.noter(false); L.proposerSuite(); });
 video.addEventListener('ended', () => { if (!L.o || L.o.genre === 'direct') return; L.noter(true, true); const n = L.epSuivant(); if (n) n(); else Lecteur.fermer(); });
 video.addEventListener('error', () => { if (L.o && video.error && video.getAttribute('src')) L.panne(); });
+// Lancée pendant qu'elle se place, la lecture peut rester figée sur iPhone : on ne la lance qu'une fois placée.
+L.lancer = () => { if (L.o && L.veutLire && video.paused && !video.seeking && L.calage == null) video.play().catch(() => L.demanderAppui()); };
 L.demanderAppui = () => { L.dire(''); L.montrer(true); };
 L.mediaEtat = () => { if (navigator.mediaSession) navigator.mediaSession.playbackState = !L.o ? 'none' : video.paused ? 'paused' : 'playing'; };
 L.vignette = () => { try { const m = video.webkitPresentationMode; video.webkitSetPresentationMode(m === 'picture-in-picture' ? 'inline' : 'picture-in-picture'); } catch { toast('La vignette n’est pas disponible ici.'); } };
@@ -164,6 +188,7 @@ L.demarrerMoteur = () => {
   w.onmessage = ({ data: m }) => {
     if (m.type === 'sait') { w.postMessage({ type: 'sait', n: m.n, ok: sait(m.mime) }); return; }
     if (m.film !== L.film || !L.o) return;
+    if (m.type === 'duree') { L.duree = m.duree; try { if (L.ms && L.ms.readyState === 'open' && !L.tampons.v.updating && (!L.tampons.a || !L.tampons.a.updating)) L.ms.duration = m.duree; } catch {} L.peindre(); return; }
     if (m.type === 'infos') L.installer(m); else if (m.type === 'lot') L.recevoir(m); else if (m.type === 'etat') L.suivre(m); else if (m.type === 'erreur') L.refus(m);
   };
   w.onerror = (e) => { console.warn('moteur', e.message); L.moteur = null; w.terminate(); if (L.o && L.o.genre !== 'direct') L.dire('La lecture s’est arrêtée.', false, ['Réessayer', () => L.relancer()]); };
@@ -178,7 +203,7 @@ L.ouvrirFilm = (depart) => {
   L.souci = null;
   L.dire('', true);
   L.peindre();
-  L.demarrerMoteur().postMessage({ type: 'ouvrir', film: ++L.film, url: o.url, cle: o.cle, garder: Telechargements.connu(o.cle), depart, audio: store.get('langue', '') });
+  L.demarrerMoteur().postMessage({ type: 'ouvrir', film: ++L.film, url: o.url, cle: o.cle, garder: Telechargements.connu(o.cle), depart, duree: L.duree, audio: store.get('langue', '') });
 };
 
 L.installer = (i) => {
@@ -190,7 +215,7 @@ L.installer = (i) => {
   const fr = (p) => /^(fr|fre|fra)\b/i.test(p.langue), force = (p) => p.force || /forc/i.test(p.nom), voulu = store.get('sous-titres', '');
   const st = (voulu && i.textes.find((p) => p.langue === voulu && !force(p))) || i.textes.find((p) => fr(p) && force(p));
   L.st = st ? st.id : 0;
-  L.bPistes.hidden = i.sons.length < 2 && !i.textes.length;
+  L.bPistes.hidden = i.sons.length < 2 && !i.textes.length && !navigator.audioSession;
   const ms = L.ms = new MS(), tour = L.tour;
   video.disableRemotePlayback = true;
   video.src = URL.createObjectURL(ms);
@@ -213,6 +238,7 @@ L.placer = (t, premier, son) => {
   L.file = []; L.enDemande = true; L.finFilm = false; L.jusqua = t; L.aVider = !premier; L.calage = t;
   if (son != null) L.son = son;
   if (!premier) for (const b of [L.tampons.v, L.tampons.a]) if (b && L.ms.readyState === 'open') { try { b.abort(); b.timestampOffset = -10; } catch {} }
+  if (!premier && video.paused) { L.reposer(false); L.patienter(); }
   L.moteur.postMessage({ type: 'placer', t, tour: L.tourFilm, son });
   L.verser();
 };
@@ -223,7 +249,11 @@ L.recevoir = (m) => {
   for (const [k, x] of [['v', m.iv], ['v', m.v], ['a', m.ia], ['a', m.a]]) if (x) L.file.push([k, x]);
   if (m.jusqua != null) L.jusqua = m.jusqua;
   if (m.fin) L.finFilm = true;
-  if (m.debut != null) L.debutLot = m.debut;
+  if (m.debut != null) {
+    L.debutLot = m.debut;
+    // Fichier sans index ou plus court qu'annoncé : on part de là où le moteur a pu se placer.
+    if (L.calage != null && (m.debut > L.calage + 12 || m.debut < L.calage - 40)) { L.calage = m.debut + 0.05; if (L.vise != null) L.vise = L.calage; }
+  }
   L.verser();
 };
 L.verser = () => {
@@ -256,13 +286,12 @@ L.verser = () => {
 };
 // Place la tête de lecture une fois les premières images arrivées, et saute les petits trous du début.
 L.caler = () => {
-  if (L.calage == null || !video.buffered.length) return;
+  if (L.calage == null || !video.readyState || !video.buffered.length) return;
   let t = L.calage;
   if (!L.dedans(t, 0.05)) { const b = video.buffered; for (let i = 0; i < b.length; i++) if (b.start(i) > t - 0.05 && b.start(i) - t < 12) { t = b.start(i) + 0.02; break; } }
   if (!L.dedans(t)) return;
   L.calage = null;
-  if (Math.abs(video.currentTime - t) > 0.05) video.currentTime = t; else L.vise = null;
-  if (L.veutLire) video.play().catch(() => L.demanderAppui());
+  if (Math.abs(video.currentTime - t) > 0.05) video.currentTime = t; else { L.vise = null; L.lancer(); }
 };
 // On garde une trentaine de secondes d'avance dans la vidéo ; le reste attend dans la réserve du téléphone.
 L.demander = () => {
@@ -276,7 +305,7 @@ video.addEventListener('seeking', () => {
   if (!L.tampons || L.calage != null) return;
   const t = video.currentTime;
   if (L.dedans(t)) { L.demander(); return; }
-  if (!L.souci) L.dire('', true);
+  if (!L.souci) L.patienterImage();
   L.placer(t);
 });
 // Chien de garde : relance les demandes, et repart si l'iPhone a jeté des images qu'il n'avait pas encore montrées.
@@ -294,23 +323,61 @@ setInterval(() => {
   if (!L.dedans(t) && L.jusqua > t + 3) { L.bloqueA = 0; L.placer(t); }
 }, 1000);
 
-// Réserve : avance et ennuis de connexion. Tant que l'image tourne, rien ne s'affiche.
+// Horloge figée : l'iPhone dit lire, des images sont prêtes, et rien n'avance. Une pause et une relance le réveillent ; sinon on recharge l'endroit.
+let figeT = -1, figeA = 0, figes = 0, bougeA = 0;
+setInterval(() => {
+  const t = video.currentTime, maintenant = Date.now();
+  if (!L.o || document.hidden || video.paused || video.seeking || video.ended || video.readyState < 3 || L.calage != null || t !== figeT) {
+    if (t === figeT || video.paused) bougeA = 0; else if (!bougeA) bougeA = maintenant; else if (maintenant - bougeA > 3000) figes = 0;
+    figeT = t; figeA = maintenant;
+    return;
+  }
+  if (maintenant - figeA < 900) return;
+  figeA = maintenant; bougeA = 0;
+  console.warn('image figée', t, ++figes);
+  if (figes > 8) { if (figes === 9) L.dire('L’image ne démarre pas.', false, ['Réessayer', () => L.relancer()], ['Fermer', () => Lecteur.fermer()]); return; }
+  if (figes % 3 || !L.tampons) { L.reveil = true; setTimeout(() => { L.reveil = false; }, 1500); video.pause(); video.play().catch(() => { L.reveil = false; L.demanderAppui(); }); } else L.placer(t + 0.1);
+}, 300);
+
+// Réserve : avance et ennuis de connexion. Tant que des images sont prêtes, rien ne s'affiche.
 L.suivre = (e) => {
   L.avance = e.avance;
   if (e.total && L.duree) L.octetsParSeconde = e.total / L.duree;
-  const bloque = video.readyState < 3 || !L.parti;
-  if (e.souci && bloque && e.souci.duree > 1200) { L.souci = e.souci; L.expliquer(e.souci); } else if (L.souci && !e.souci) { L.souci = null; L.dire('', video.readyState < 3); }
+  if (e.recuA) Place.notre(e.recuA);
+  Place.suivre(e.souci);
+  const bloque = video.readyState < 3;
+  if (e.souci && bloque && e.souci.duree > 1200) { L.souci = e.souci; L.expliquer(e.souci); } else if (L.souci && (!e.souci || !bloque)) { L.souci = null; L.dire('', video.readyState < 3); L.lancer(); }
+};
+// Place sur l'abonnement : quand l'avons-nous utilisée pour la dernière fois, et combien de temps le fournisseur a mis à nous la rendre.
+const Place = {
+  a: 0, ecritA: 0, attente: null,
+  notre(a) { this.a = Math.max(this.a, a); if (Date.now() - this.ecritA > 10000) { this.ecritA = Date.now(); store.set('place', this.a); } },
+  derniere() { return Math.max(this.a, store.get('place', 0)); },
+  suivre(souci, abandon) {
+    if (souci && REFUSE.has(souci.code)) { if (!this.attente) this.attente = { le: Date.now() - souci.duree, code: souci.code, depuisNous: Math.round((Date.now() - souci.duree - this.derniere()) / 1000) }; this.attente.duree = Math.round(souci.duree / 100) / 10; return; }
+    if (!this.attente) return;
+    store.set('attentes', [...store.get('attentes', []), { ...this.attente, obtenue: !abandon }].slice(-40));
+    this.attente = null;
+  },
 };
 const REFUSE = new Set([401, 403, 405, 429, 456, 458, 509, 513]);
 let compteurA = 0, places = null;
-L.expliquer = async ({ code, duree: d }) => {
-  const s = Math.round(d / 1000), quoi = L.o.genre === 'direct' ? 'La chaîne' : L.o.genre === 'episode' ? 'L’épisode' : 'Le film', film = L.film, o = L.o;
+L.expliquer = ({ code, duree: d }) => {
+  const s = Math.round(d / 1000), quoi = L.o.genre === 'direct' ? 'La chaîne' : L.o.genre === 'episode' ? 'L’épisode' : 'Le film';
   if (!code) { L.dire(s > 20 ? 'Pas de réponse du serveur. Vérifiez votre connexion internet.' : 'Connexion perdue, nouvel essai…', true, ...(s > 20 ? [['Fermer', () => Lecteur.fermer()]] : [])); return; }
   if (!REFUSE.has(code)) { L.dire(`Le serveur répond par une erreur (${code}). Nouvel essai…`, true, ['Fermer', () => Lecteur.fermer()]); return; }
-  if (Date.now() - compteurA > 5000) { compteurA = Date.now(); slots().then((p) => { places = p; }); }
-  if (film !== L.film || o !== L.o) return;
-  if (s < 25) L.dire(`Votre fournisseur n’a pas encore libéré la connexion précédente. ${quoi} démarre dès que c’est fait (${s} s).`, true);
-  else L.dire(places && places.max > 1 ? `Les ${places.max} connexions de votre abonnement sont utilisées. ${quoi} démarrera dès qu’une se libère.` : `Votre abonnement est utilisé par un autre appareil. ${quoi} démarrera dès qu’il se libère.`, true, ['Fermer', () => Lecteur.fermer()]);
+  if (Date.now() - compteurA > 10000) { compteurA = Date.now(); slots().then((p) => { places = p; }); }
+  // Le serveur dit seulement « place prise », jamais par qui : on ne l'affirme pas.
+  const fermer = ['Fermer', () => Lecteur.fermer()];
+  if (places && places.max > 1) L.dire(`Les ${places.max} lectures permises par votre abonnement sont prises. ${quoi} démarre dès qu’une se libère.`, true, fermer);
+  else if (s < 45 && Date.now() - d - Place.derniere() < 180000) L.dire(`Votre fournisseur n’a pas encore libéré la lecture précédente. ${quoi} démarre dès que c’est fait (${s} s).`, true);
+  else L.dire(`Votre fournisseur compte déjà une lecture en cours sur votre abonnement. ${quoi} démarre dès qu’elle s’arrête. Si rien d’autre ne joue, son compteur se remet à jour en quelques minutes.`, true, fermer);
+};
+// Deux choses à savoir, dites les premières fois seulement.
+L.prevenir = () => {
+  const une = (cle, texte) => { const n = store.get(cle, 0); if (n >= 2) return false; store.set(cle, n + 1); toast(texte); return true; };
+  if (navigator.audioSession && navigator.audioSession.type === 'transient' && une('vu-silencieux', 'Pas de son ? Désactivez le mode silencieux de l’iPhone.')) return;
+  if (APPLI && L.el.classList.contains('couche')) une('vu-tourner', 'Tournez l’iPhone : l’heure et la batterie disparaissent.');
 };
 // Le moteur renonce : on dit pourquoi, et on propose ce qui peut marcher.
 L.refus = (m) => {
@@ -343,7 +410,7 @@ L.panne = () => {
   L.ouvrirFilm(L.position());
 };
 L.relancer = () => { L.pannes = 0; if (L.o.genre === 'direct') L.ouvrirDirect(); else L.ouvrirFilm(L.position()); };
-L.reposer = (oui) => { if (L.o && L.o.genre !== 'direct' && L.moteur) L.moteur.postMessage({ type: 'reposer', oui }); };
+L.reposer = (oui) => { if (oui) Place.suivre(null, true); if (L.o && L.o.genre !== 'direct' && L.moteur) L.moteur.postMessage({ type: 'reposer', oui }); };
 
 // ---------- Sous-titres et langues ----------
 
@@ -370,6 +437,9 @@ L.choisirPistes = () => {
     { titre: 'Sous-titres' },
     { nom: 'Aucun', actif: !L.st, faire: () => { L.st = 0; store.del('sous-titres'); L.ecrireSousTitre(); } },
     ...i.textes.map((p) => ({ nom: nomLangue(p.langue), aide: nomPiste(p), actif: p.id === L.st, faire: () => { L.st = p.id; if (!p.force) store.set('sous-titres', p.langue); L.ecrireSousTitre(); } })),
+    ...(navigator.audioSession ? [{ titre: 'Bouton silencieux' },
+      { nom: 'Coupe aussi le film', aide: 'Rien ne se pose sur l’image', actif: !store.get('son-toujours', false), faire: () => { store.del('son-toujours'); L.reglerSon(); } },
+      { nom: 'Ne coupe jamais le film', aide: 'iOS affiche alors sa pastille noire', actif: store.get('son-toujours', false), faire: () => { store.set('son-toujours', true); L.reglerSon(); } }] : []),
   ]);
 };
 L.changerSon = (p) => {
@@ -435,6 +505,7 @@ L.panneDirect = async (code) => {
   // Réponse correcte mais illisible, ou adresse inconnue : on essaie l'autre voie une fois.
   if ((code === -1 || code === 404 || code === 406) && !L.autreVoie) { L.autreVoie = true; L.souci = null; L.ouvrirDirect(voie === 'hls' ? 'ts' : 'hls'); return; }
   if (code === -1 || code === 404 || (duree_ > 45000 && !REFUSE.has(code))) { L.coupe = true; L.dire('Cette chaîne n’émet pas en ce moment.', false, ['Réessayer', () => { L.souci = null; L.autreVoie = false; L.ouvrirDirect(); }]); return; }
+  Place.suivre({ code, duree: duree_ });
   L.expliquer({ code, duree: duree_ });
   clearTimeout(L.reessai);
   L.reessai = setTimeout(() => { if (tour === L.tour && L.o === o) L.ouvrirDirect(voie); }, Math.min(5000, 1000 + essais * 700));
@@ -443,6 +514,7 @@ L.surveillerDirect = () => {
   if (L.coupe || L.enPanne || video.paused) return;
   if (L.parti) {
     if (L.souci) { L.souci = null; }
+    Place.notre(Date.now()); Place.suivre(null);
     if (video.currentTime !== L.vu) { L.vu = video.currentTime; L.vuA = Date.now(); if (!L.valide && Date.now() - L.partiA > 8000) { L.valide = true; store.set('direct', L.voie); } return; }
     if (Date.now() - (L.vuA || 0) > 12000) { L.vuA = Date.now(); L.ouvrirDirect(L.voie); }
   } else if (Date.now() - L.partiA > 20000 && !L.souci) L.panneDirect();
@@ -464,7 +536,7 @@ L.vider = (garderSouci) => {
   if (L.moteur) L.moteur.postMessage({ type: 'fermer' });
   L.film++;
   L.ms = null; L.tampons = null; L.file = []; L.calage = null; L.enDemande = false; L.finFilm = false; L.modeNatif = false; L.jusqua = 0;
-  if (!garderSouci) L.souci = null;
+  if (!garderSouci) { L.souci = null; Place.suivre(null, true); }
   if (video.getAttribute('src')) { video.removeAttribute('src'); video.load(); }
   L.texte.replaceChildren();
 };
@@ -474,6 +546,8 @@ L.entrer = (o) => {
   clearTimeout(L.pauseTimer);
   L.o = o; L.tour++; L.veutLire = true; L.pannes = 0; L.souci = null; L.suite.hidden = true; L.valide = false; L.autreVoie = false;
   if (!Telechargements.fini(o.cle)) { Relais.prendre(); Telechargements.ceder(); }
+  L.reveil = false; figes = 0;
+  L.reglerSon();
   L.titre.textContent = o.titre; L.sousTitre.textContent = o.sous || '';
   L.bPistes.hidden = true;
   L.bPip.hidden = !(video.webkitSupportsPresentationMode && video.webkitSupportsPresentationMode('picture-in-picture'));
@@ -524,12 +598,14 @@ const Lecteur = {
   async fermer() {
     if (!L.o) return;
     L.noter(true);
+    if (Place.a) store.set('place', Place.a);
     L.o = null; L.tour++; L.veutLire = false;
     clearInterval(L.progTimer); clearTimeout(L.pauseTimer); clearTimeout(L.cache);
     if (L.enVignette()) try { video.webkitSetPresentationMode('inline'); } catch {}
     L.vider();
     L.dire('');
     L.mediaEtat();
+    L.reglerSon();
     if (L.lignes) { L.lignes.finir(); L.lignes = null; L.panneau.replaceChildren(); }
     Relais.rendre();
     Telechargements.reprendre();
@@ -541,11 +617,14 @@ const Lecteur = {
   get actif() { return Boolean(L.o); },
 };
 
-// Appli quittée : l'image s'arrête et la connexion est rendue aussitôt, pour que le Mac puisse la prendre. Au retour, on reprend au même endroit.
+// Appli quittée : l'image s'arrête et la connexion est rendue aussitôt, avant que l'iPhone n'endorme la page ; sinon le fournisseur la compterait encore plusieurs minutes. Au retour, on reprend au même endroit.
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     L.noter(true);
+    if (Place.a) store.set('place', Place.a);
     if (!L.o || L.enVignette()) return;
-    setTimeout(() => { if (document.hidden && L.o && video.paused) { if (L.o.genre === 'direct') { L.coupe = true; L.vider(true); L.enveille = true; } else L.reposer(true); Relais.rendre(); } }, 1500);
-  } else if (L.o && L.enveille) { L.enveille = false; setTimeout(() => { if (L.o && !Relais.autre && !document.hidden) { Relais.prendre(); L.ouvrirDirect(); } }, Relais.utile() ? 900 : 0); }
+    L.reposer('dormir');
+    setTimeout(() => { if (document.hidden && L.o && video.paused) { if (L.o.genre === 'direct') { L.coupe = true; L.vider(true); L.enveille = true; } Relais.rendre(); } }, 1500);
+  } else if (L.o && L.o.genre !== 'direct') { if (L.veutLire) { L.reposer(false); if (!L.parti) L.lancer(); L.patienter(); } }
+  else if (L.o && L.enveille) { L.enveille = false; setTimeout(() => { if (L.o && !Relais.autre && !document.hidden) { Relais.prendre(); L.ouvrirDirect(); } }, Relais.utile() ? 900 : 0); }
 });

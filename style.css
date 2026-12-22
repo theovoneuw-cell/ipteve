@@ -406,12 +406,20 @@ img.net { transition: none !important; }
 /* ---------- Lecteur ---------- */
 
 #lecteur { position: fixed; inset: 0 0 auto; height: var(--ecran); z-index: 30; background: #000; overflow: hidden; -webkit-user-select: none; user-select: none; }
-.scene { position: absolute; inset: 0; --sg: env(safe-area-inset-left, 0px); --sd: env(safe-area-inset-right, 0px); --sh: env(safe-area-inset-top, 0px); --sb: env(safe-area-inset-bottom, 0px); container-type: size; }
+.scene { position: absolute; inset: 0; --camera: env(safe-area-inset-left, 0px); --sg: env(safe-area-inset-left, 0px); --sd: env(safe-area-inset-right, 0px); --sh: env(safe-area-inset-top, 0px); --sb: env(safe-area-inset-bottom, 0px); container-type: size; }
 /* Couché par programme : le haut de l'image est à droite du téléphone, comme quand on le tourne. */
-.couche .scene { inset: auto; left: 100%; top: 0; width: var(--ecran); height: 100vw; transform: rotate(90deg); transform-origin: 0 0; --sg: env(safe-area-inset-top, 0px); --sd: env(safe-area-inset-bottom, 0px); --sh: 0px; --sb: 0px; }
+.couche .scene { inset: auto; left: 100%; top: 0; width: var(--ecran); height: 100vw; transform: rotate(90deg); transform-origin: 0 0; --camera: env(safe-area-inset-top, 0px); --sg: env(safe-area-inset-top, 0px); --sd: env(safe-area-inset-bottom, 0px); --sh: 0px; --sb: 0px; }
 .enhaut .scene { bottom: auto; top: env(safe-area-inset-top, 0px); height: 56.25vw; --sh: 0px; --sb: 0px; }
-.scene video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
-.zoom .scene video { object-fit: cover; }
+/* Dans l'appli, iOS floute ce qui passe sous l'heure, jusqu'à 25 points plus bas : image et boutons commencent après. */
+.appli .couche .scene { --sg: calc(env(safe-area-inset-top, 0px) + 25px); }
+.appli .enhaut .scene { top: calc(env(safe-area-inset-top, 0px) + 25px); }
+.appli .enhaut .panneau { top: calc(env(safe-area-inset-top, 0px) + 25px + 56.25vw); }
+/* Une image plus large que la place entre les deux bords passerait sous la caméra : elle commence juste après, noir sur noir. --r : ses proportions ; --b : la largeur à laisser. */
+.scene video { --b: max(0px, var(--camera) - 9px); --m: clamp(0px, (var(--r, 1.7778) * 100cqh - 100cqw + 2 * var(--camera)) * 999, var(--b)); position: absolute; top: 0; left: var(--m); width: calc(100% - var(--m)); height: 100%; object-fit: contain; background: #000; }
+.camera-d .scene video { left: 0; }
+.couche .scene video { --b: var(--sg); }
+.enhaut .scene video { --m: 0px; }
+.zoom .scene video { --m: 0px; object-fit: cover; }
 .panneau { display: none; }
 .enhaut .panneau { display: block; position: absolute; left: 0; right: 0; bottom: 0; top: calc(env(safe-area-inset-top, 0px) + 56.25vw); overflow: hidden auto; overscroll-behavior: contain; background: var(--bg); padding-bottom: calc(20px + var(--pied)); scrollbar-width: none; }
 .panneau::-webkit-scrollbar { display: none; }

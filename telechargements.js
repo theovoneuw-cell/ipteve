@@ -41,6 +41,7 @@ const Telechargements = {
       if (!d || m.cle !== this.cours) return;
       if (m.type === 'dl') {
         d.recu = m.recu; d.total = m.total || d.total; this.vitesse = m.vitesse; this.souci = m.souci;
+        if (m.recuA) Place.notre(m.recuA);
         if (m.plein) { this.arreter(); d.etat = 'pause'; d.mot = 'Plus de place dans l’iPhone'; this.garder(); toast('Plus assez de place dans l’iPhone pour ce téléchargement.'); }
         Veille.annoncer(d);
         if (Date.now() - (this.ecritA || 0) > 5000) { this.ecritA = Date.now(); this.garder(); }

@@ -1,6 +1,7 @@
 'use strict';
 /* Ouvre les fichiers MKV et MP4 et en sort, dans l'ordre, les images, le son et les sous-titres, sans rien décoder.
-   « src » fournit les octets : vue(pos, n) tout de suite ou null, lire(pos, n) en attendant s'il le faut. */
+   « src » fournit les octets : vue(pos, n) tout de suite ou null, lire(pos, n) en attendant s'il le faut.
+   Un troisième argument dit que la lecture se fait à part (index, repérage) : la tête de lecture ne bouge pas. */
 
 const LATIN = (b) => String.fromCharCode(...b);
 const UTF8 = new TextDecoder();
@@ -31,10 +32,10 @@ function* enfants(b) {
 }
 
 class Mkv {
-  constructor(src) { this.src = src; this.echelle = 1e6; this.duree = 0; this.pistes = []; this.cues = null; this.posCues = 0; this.file = []; this.tc = 0; this.pos = 0; this.choix = new Map(); this.morceaux = []; }
+  constructor(src) { this.src = src; this.echelle = 1e6; this.duree = 0; this.pistes = []; this.cues = null; this.posCues = 0; this.file = []; this.tc = 0; this.pos = 0; this.choix = new Map(); this.morceaux = []; this.reperes = new Map(); this.groupe = -1; }
 
-  async tete(p) {
-    const e = this.src.vue(p, 12) || await this.src.lire(p, 12);
+  async tete(p, apart) {
+    const e = this.src.vue(p, 12, apart) || await this.src.lire(p, 12, apart);
     if (e.length < 2) return null;
     const li = vint(e[0]);
     if (!li || li > 4 || e.length < li + 1) return { mauvais: true };
@@ -114,14 +115,16 @@ class Mkv {
     const [tt, oo] = t.length ? [t, o] : [t2, o2];
     if (tt.length) this.cues = { t: Float64Array.from(tt), o: Float64Array.from(oo) };
   }
+  // L'index dit où est chaque minute du film. Il est souvent au bout du fichier : on le lit à part, une fois, et on le garde.
   async index() {
     if (this.cues || !this.posCues) return this.cues;
-    const x = await this.tete(this.posCues);
+    const x = await this.tete(this.posCues, true);
     if (x && x.id === 0x1c53bb6b && x.t > 0 && x.t < 4e7) {
-      const b = await this.src.lire(x.d, x.t);
-      if (b.length === x.t) { this.lireCues(b); if (x.t < 4e6) this.morceaux.push({ pos: this.posCues, buf: await this.src.lire(this.posCues, x.d - this.posCues + x.t) }); }
+      const b = await this.src.lire(x.d, x.t, true);
+      if (b.length === x.t) { this.lireCues(b); if (x.t < 4e6) this.morceaux.push({ pos: this.posCues, buf: await this.src.lire(this.posCues, x.d - this.posCues + x.t, true) }); }
     }
     this.posCues = 0;
+    if (this.cues && this.quandIndex) this.quandIndex();
     return this.cues;
   }
 
@@ -129,8 +132,10 @@ class Mkv {
 
   async placer(t) {
     this.file = []; this.tc = 0;
-    const cible = t * 1e9 / this.echelle, c = t > 0.5 ? await this.index() : null;
     if (t <= 0.5) { this.pos = this.premier; return; }
+    const cible = t * 1e9 / this.echelle;
+    if (!this.cues) { const p = await this.surPlace(cible); if (p >= 0) { this.pos = p; return; } }
+    const c = await this.index();
     if (c) {
       let a = 0, z = c.t.length;
       while (a < z) { const m = (a + z) >> 1; if (c.t[m] <= cible) a = m + 1; else z = m; }
@@ -139,27 +144,63 @@ class Mkv {
     }
     await this.chercher(cible);
   }
-  // Fichier sans index : on vise au débit moyen, puis on corrige d'après l'heure trouvée.
+  // Pas encore d'index, mais cette minute est déjà dans le téléphone, ou sur le point d'y arriver : on la retrouve sur place, sans nouvelle connexion.
+  // Rend la place d'un groupe un peu avant la cible (l'image clé d'où repartir), ou -1.
+  async surPlace(cible) {
+    const src = this.src, seconde = 1e9 / this.echelle, avant = cible - 8 * seconde;
+    if (!src.bout) return -1;
+    let a = this.premier, ta = 0;
+    for (const [pos, t] of this.reperes) if (t <= avant && pos > a) { a = pos; ta = t; }
+    let z = src.bout(a);
+    const debit = src.total && this.duree ? src.total / this.duree / seconde : 0;
+    // On vise d'après le débit, puis on resserre entre deux groupes connus.
+    for (let k = 0; debit && k < 14 && z - a > 4e6; k++) {
+      const p = Math.round(Math.min(z - 2e6, Math.max(a + 1e6, a + (avant - ta) * debit * (k % 3 === 2 ? 0.5 : 1) - 5e5)));
+      const q = await this.grappe(p, z, true), t = q < 0 ? -1 : await this.heure(q, true);
+      if (q < 0 || t < 0 || t > avant) z = p; else { a = q; ta = t; }
+    }
+    // Puis de groupe en groupe ; au bout de ce qui est là, on suit le téléchargement s'il y arrive en quelques secondes.
+    for (let p = a, n = 0; n < 400; n++) {
+      const la = src.present(p, 32);
+      if (!la && !(debit && (cible - ta) * debit < src.vitesse() * 5)) return -1;
+      const e = await this.tete(p, la);
+      if (!e || e.mauvais || e.t < 0) return -1;
+      if (e.id === 0x1f43b675) { const t = await this.heure(p, la); if (t < 0) return -1; if (t > avant) return a; a = p; ta = t; }
+      p = e.d + e.t;
+    }
+    return -1;
+  }
+  // L'heure notée en tête d'un groupe, ou -1.
+  async heure(p, apart) {
+    const e = await this.tete(p, apart);
+    if (!e || e.id !== 0x1f43b675) return -1;
+    const y = await this.tete(e.d, apart);
+    if (!y || y.id !== 0xe7 || y.t < 1 || y.t > 8) return -1;
+    const t = entier(await this.src.lire(y.d, y.t, apart));
+    if (!this.cues) this.reperes.set(p, t);
+    return t;
+  }
+  // Fichier sans index : on vise au débit moyen, puis on corrige une ou deux fois d'après l'heure trouvée. Chaque essai est une connexion : on s'arrête dès qu'on est assez près.
   async chercher(cible) {
-    const fin = this.src.total, duree = this.duree * 1e9 / this.echelle;
+    const fin = this.src.total, seconde = 1e9 / this.echelle, duree = this.duree * seconde;
     this.pos = this.premier;
     if (!fin || !duree) return;
-    let a = this.premier, ta = 0, z = fin, tz = duree, p = a;
-    for (let k = 0; k < 7; k++) {
-      const marge = 8 * 1e9 / this.echelle;
-      p = Math.max(this.premier, Math.floor(a + (z - a) * Math.max(0, cible - marge - ta) / Math.max(1, tz - ta)));
-      const q = await this.grappe(p, Math.min(z, p + 6e7));
-      if (q < 0) { z = p; tz = Math.max(ta, cible - marge); continue; }
-      const x = await this.tete(q), y = await this.tete(x.d), tc = y && y.id === 0xe7 ? entier(await this.src.lire(y.d, y.t)) : 0;
-      if (tc <= cible) { a = q; ta = tc; this.pos = q; if (cible - tc < 15 * 1e9 / this.echelle) return; } else { z = p; tz = tc; }
-      if (z - a < 4e6) return;
+    let a = this.premier, ta = 0, z = fin, tz = duree;
+    for (const [pos, t] of this.reperes) if (t <= cible && pos > a) { a = pos; ta = t; } else if (t > cible && pos < z) { z = pos; tz = t; }
+    this.pos = a;
+    for (let k = 0; k < 4 && z - a > 4e6 && cible - ta > 20 * seconde; k++) {
+      const p = Math.max(a + 1, Math.floor(a + (z - a) * Math.max(0, cible - 8 * seconde - ta) / Math.max(1, tz - ta)));
+      const q = await this.grappe(p, Math.min(z, p + 6e7), true), t = q < 0 ? -1 : await this.heure(q, true);
+      if (t < 0) { z = p; tz = Math.max(ta, cible - 8 * seconde); continue; }
+      if (Math.abs(t - cible) < 45 * seconde) { this.pos = q; return; }
+      if (t <= cible) { a = this.pos = q; ta = t; } else { z = p; tz = t; }
     }
   }
-  async grappe(p, fin) {
+  async grappe(p, fin, apart) {
     while (p < fin) {
-      const b = await this.src.lire(p, 1 << 18);
+      const n = Math.min(1 << 18, fin - p), b = await this.src.lire(p, n, apart);
       for (let i = 0; i + 4 <= b.length; i++) if (b[i] === 0x1f && b[i + 1] === 0x43 && b[i + 2] === 0xb6 && b[i + 3] === 0x75) return p + i;
-      if (b.length < 1 << 18) return -1;
+      if (b.length < n || n < 8) return -1;
       p += b.length - 3;
     }
     return -1;
@@ -172,8 +213,8 @@ class Mkv {
       const e = await this.tete(this.pos);
       if (!e) return null;
       if (e.mauvais || (e.t < 0 && e.id !== 0x1f43b675 && e.id !== 0x18538067) || e.t > 2e9) { const q = await this.grappe(this.pos + 1, this.pos + 3e8); if (q < 0) return null; this.pos = q; continue; }
-      if (e.id === 0x1f43b675 || e.id === 0x18538067) { this.pos = e.d; continue; }
-      if (e.id === 0xe7) { this.tc = entier(this.src.vue(e.d, e.t) || await this.src.lire(e.d, e.t)); this.pos = e.d + e.t; continue; }
+      if (e.id === 0x1f43b675 || e.id === 0x18538067) { this.groupe = e.id === 0x1f43b675 ? this.pos : -1; this.pos = e.d; continue; }
+      if (e.id === 0xe7) { this.tc = entier(this.src.vue(e.d, e.t) || await this.src.lire(e.d, e.t)); this.pos = e.d + e.t; if (this.groupe >= 0 && !this.cues) this.reperes.set(this.groupe, this.tc); this.groupe = -1; continue; }
       if (e.id === 0xa3 || e.id === 0xa0) {
         this.pos = e.d + e.t;
         if (e.id === 0xa3) {
@@ -241,16 +282,18 @@ const u32 = (b, p) => (b[p] * 2 ** 24) + ((b[p + 1] << 16) | (b[p + 2] << 8) | b
 
 class Mp4 {
   constructor(src) { this.src = src; this.pistes = []; this.duree = 0; this.choix = []; this.morceaux = []; }
-  async ouvrir() {
+  async ouvrir(depart) {
     let p = 0, moov = null, fin = 0;
     for (let k = 0; k < 64 && !moov; k++) {
-      const e = await this.src.lire(p, 16);
+      const e = await this.src.lire(p, 16, true);
       if (e.length < 8) break;
       let t = u32(e, 0);
       const nom = LATIN(e.subarray(4, 8));
       if (!k && !/^(ftyp|moov|free|skip|wide|mdat|styp)$/.test(nom)) throw Object.assign(new Error('format'), { format: 'inconnu' });
       if (t === 1) t = u32(e, 8) * 2 ** 32 + u32(e, 12);
-      if (nom === 'moov') { const tout = await this.src.lire(p, t); if (tout.length < t) break; moov = tout.subarray(8); if (t < 4e6) this.morceaux.push({ pos: 0, buf: await this.src.lire(0, 32) }, { pos: p, buf: tout }); }
+      if (nom === 'moov') { const tout = await this.src.lire(p, t, true); if (tout.length < t) break; moov = tout.subarray(8); if (t < 8e6) this.morceaux.push({ pos: 0, buf: await this.src.lire(0, 32, true) }, { pos: p, buf: tout }); }
+      // La table est après les images : on prend d'abord de quoi montrer le début, pour démarrer dès qu'elle est lue.
+      else if (nom === 'mdat' && !(depart > 0.5) && t > 6e6 && this.src.amorcer) await this.src.amorcer(p, 6e6, 2500);
       if (t < 8) break;
       p += t; fin = p;
     }
@@ -343,6 +386,272 @@ class Mp4 {
   }
 }
 
+// ---------- MPEG-TS ----------
+// Paquets de 188 octets (192 pour le M2TS). Pas d'index : on vise d'après le débit, on lit l'heure trouvée, on corrige.
+
+// Lecture bit à bit des réglages H.264, sans les octets d'échappement.
+const sansEchappement = (b) => { const o = []; for (let i = 0; i < b.length; i++) { if (i > 1 && b[i] === 3 && b[i - 1] === 0 && b[i - 2] === 0 && i + 1 < b.length && b[i + 1] < 4) continue; o.push(b[i]); } return Uint8Array.from(o); };
+class BitsExp {
+  constructor(b) { this.b = b; this.p = 0; }
+  bit() { const v = ((this.b[this.p >> 3] || 0) >> (7 - (this.p & 7))) & 1; this.p++; return v; }
+  lire(n) { let v = 0; while (n--) v = v * 2 + this.bit(); return v; }
+  ue() { let z = 0; while (!this.bit() && z < 32) z++; return (2 ** z) - 1 + this.lire(z); }
+  se() { const v = this.ue(); return v & 1 ? (v + 1) / 2 : -v / 2; }
+}
+function lireSps(nal) {
+  const b = new BitsExp(sansEchappement(nal.subarray(1))), profil = b.lire(8);
+  b.lire(16); b.ue();
+  let chroma = 1;
+  if ([100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].includes(profil)) {
+    chroma = b.ue(); if (chroma === 3) b.bit(); b.ue(); b.ue(); b.bit();
+    if (b.bit()) for (let i = 0; i < (chroma !== 3 ? 8 : 12); i++) if (b.bit()) { let d = 8, s = 8; for (let j = 0; j < (i < 6 ? 16 : 64); j++) { if (s) s = (d + b.se() + 256) % 256; d = s || d; } }
+  }
+  b.ue();
+  const poc = b.ue();
+  if (poc === 0) b.ue(); else if (poc === 1) { b.bit(); b.se(); b.se(); const n = b.ue(); for (let i = 0; i < n; i++) b.se(); }
+  b.ue(); b.bit();
+  const lm = b.ue() + 1, hm = b.ue() + 1, cadre = b.bit();
+  if (!cadre) b.bit();
+  b.bit();
+  let cg = 0, cd = 0, ch = 0, cb = 0;
+  if (b.bit()) { cg = b.ue(); cd = b.ue(); ch = b.ue(); cb = b.ue(); }
+  const ux = chroma === 0 || chroma === 3 ? 1 : 2, uy = (chroma === 1 ? 2 : 1) * (2 - cadre);
+  return { l: lm * 16 - (cg + cd) * ux, h: (2 - cadre) * hm * 16 - (ch + cb) * uy };
+}
+// Unités d'une image H.264 en « Annex B » (00 00 01) → liste des unités.
+function* unites(d) {
+  let i = 0, debut = -1;
+  const n = d.length;
+  while (i + 2 < n) {
+    if (d[i] === 0 && d[i + 1] === 0 && d[i + 2] === 1) { if (debut >= 0) { let f = i; while (f > debut && d[f - 1] === 0) f--; yield d.subarray(debut, f); } i += 3; debut = i; continue; }
+    i++;
+  }
+  if (debut >= 0 && debut < n) yield d.subarray(debut, n);
+}
+const TAILLES_AC3 = [[64, 69, 96], [64, 70, 96], [80, 87, 120], [80, 88, 120], [96, 104, 144], [96, 105, 144], [112, 121, 168], [112, 122, 168], [128, 139, 192], [128, 140, 192], [160, 174, 240], [160, 175, 240], [192, 208, 288], [192, 209, 288], [224, 243, 336], [224, 244, 336], [256, 278, 384], [256, 279, 384], [320, 348, 480], [320, 349, 480], [384, 417, 576], [384, 418, 576], [448, 487, 672], [448, 488, 672], [512, 557, 768], [512, 558, 768], [640, 696, 960], [640, 697, 960], [768, 835, 1152], [768, 836, 1152], [896, 975, 1344], [896, 976, 1344], [1024, 1114, 1536], [1024, 1115, 1536], [1152, 1253, 1728], [1152, 1254, 1728], [1280, 1393, 1920], [1280, 1394, 1920]];
+const LANGUE_TS = (b) => LATIN(b).replace(/\0/g, '').trim() || 'und';
+
+class Ts {
+  constructor(src) { this.src = src; this.pistes = []; this.duree = 0; this.morceaux = []; this.choix = new Map(); this.file = []; this.pes = new Map(); this.reperes = new Map(); this.origine = null; }
+  // Taille d'un paquet et place du premier.
+  async regler() {
+    const b = await this.src.lire(0, 1024);
+    for (const [pas, o] of [[188, 0], [192, 4], [204, 0]]) if (b[o] === 0x47 && b[o + pas] === 0x47 && b[o + 2 * pas] === 0x47) { this.pas = pas; this.decal = o; return; }
+    throw Object.assign(new Error('format'), { format: 'inconnu' });
+  }
+  async ouvrir() {
+    await this.regler();
+    let pmt = -1, flux = null, p = 0;
+    const lim = Math.min(this.src.total || Infinity, 24e6), config = new Map();
+    // On lit le début jusqu'à connaître chaque piste : réglages de l'image, première trame de chaque son.
+    while (p < lim) {
+      const b = await this.src.lire(p, Math.min(1 << 18, lim - p));
+      if (b.length < this.pas) break;
+      for (let i = 0; i + this.pas <= b.length; i += this.pas) {
+        const k = b.subarray(i + this.decal, i + this.decal + 188);
+        if (k[0] !== 0x47) continue;
+        const pid = ((k[1] & 31) << 8) | k[2], debut = (k[1] & 64) !== 0, af = (k[3] >> 4) & 3;
+        let o = 4; if (af & 2) o += 1 + k[4]; if (!(af & 1) || o >= 188) continue;
+        const charge = k.subarray(o);
+        if (pid === 0 && debut && pmt < 0) { const t = charge.subarray(1 + charge[0]); for (let j = 8; j + 4 <= 3 + (((t[1] & 15) << 8) | t[2]) - 4; j += 4) { const prog = (t[j] << 8) | t[j + 1]; if (prog) { pmt = ((t[j + 2] & 31) << 8) | t[j + 3]; break; } } continue; }
+        if (pid === pmt && debut && !flux) { flux = this.lirePmt(charge.subarray(1 + charge[0])); continue; }
+        if (flux && flux.has(pid)) this.accumuler(pid, debut, charge, (pes) => { const piste = flux.get(pid); if (this.origine == null && pes.pts != null) this.origine = pes.pts; if (!config.has(pid)) this.apprendre(piste, pes, config); });
+      }
+      p += b.length - (b.length % this.pas);
+      if (flux && [...flux.values()].every((x) => config.has(x.pid) || x.type === 'texte' || !x.codec)) break;
+    }
+    if (!flux) throw Object.assign(new Error('format'), { format: 'inconnu' });
+    for (const x of flux.values()) if (x.type !== 'texte' && (config.has(x.pid) || !x.codec)) this.pistes.push(x);
+    this.pes.clear();
+    this.debutOctets = 0;
+    this.pos = 0;
+    return { duree: this.duree, pistes: this.pistes };
+  }
+  lirePmt(t) {
+    const flux = new Map(), long = ((t[1] & 15) << 8) | t[2], fin = 3 + long - 4, info = ((t[10] & 15) << 8) | t[11];
+    let id = 1;
+    for (let j = 12 + info; j + 5 <= fin;) {
+      const type = t[j], pid = ((t[j + 1] & 31) << 8) | t[j + 2], n = ((t[j + 3] & 15) << 8) | t[j + 4], d = t.subarray(j + 5, j + 5 + n);
+      j += 5 + n;
+      let langue = 'und', genre = { 0x1b: 'avc1', 0x24: 'hvc1', 0x0f: 'mp4a', 0x11: 'latm', 0x81: 'ac-3', 0x87: 'ec-3', 0x03: 'mpa', 0x04: 'mpa' }[type] || '';
+      for (let q = 0; q + 2 <= d.length; q += 2 + d[q + 1]) {
+        const tag = d[q], v = d.subarray(q + 2, q + 2 + d[q + 1]);
+        if (tag === 0x0a) langue = LANGUE_TS(v.subarray(0, 3));
+        if (type === 0x06 && tag === 0x6a) genre = 'ac-3';
+        if (type === 0x06 && tag === 0x7a) genre = 'ec-3';
+        if (type === 0x06 && (tag === 0x59 || tag === 0x56)) genre = 'sous';
+      }
+      const video = genre === 'avc1' || genre === 'hvc1', son = ['mp4a', 'latm', 'ac-3', 'ec-3', 'mpa'].includes(genre);
+      if (!video && !son) continue;
+      const p = { id: id++, pid, type: video ? 'video' : 'audio', langue, nom: '', defaut: true, force: false, codecId: genre, nomCodec: { hvc1: 'HEVC dans un fichier TS', latm: 'AAC LATM', mpa: 'MP2' }[genre] || genre };
+      p.codec = genre === 'avc1' || genre === 'mp4a' || genre === 'ac-3' || genre === 'ec-3' || genre === 'mpa' ? genre : '';
+      flux.set(pid, p);
+    }
+    return flux;
+  }
+  // Réglages d'une piste d'après son premier paquet.
+  apprendre(p, pes, config) {
+    const d = pes.data;
+    if (p.codec === 'avc1') {
+      let sps = null, pps = null;
+      for (const u of unites(d)) { const t = u[0] & 31; if (t === 7 && !sps) sps = u; if (t === 8 && !pps) pps = u; }
+      if (!sps || !pps) return;
+      Object.assign(p, lireSps(sps), { config: coller(u8(1, sps[1], sps[2], sps[3], 0xff, 0xe1), n16(sps.length), sps, u8(1), n16(pps.length), pps), dureeImage: 0 });
+    } else if (p.codec === 'mp4a') {
+      if (d[0] !== 0xff || (d[1] & 0xf0) !== 0xf0) return;
+      const objet = (d[2] >> 6) + 1, fi = (d[2] >> 2) & 15;
+      let canaux = ((d[2] & 1) << 2) | (d[3] >> 6);
+      // « 0 » : la disposition est décrite au début de la trame (5.1 écrit par ffmpeg, souvent). On en déduit le réglage standard.
+      if (!canaux) {
+        const b = new BitsExp(d.subarray(d[1] & 1 ? 7 : 9));
+        if (b.lire(3) === 5) {
+          b.lire(10); const nf = b.lire(4), ns = b.lire(4), nb = b.lire(4), nl = b.lire(2); b.lire(7);
+          for (let i = 0; i < 3; i++) if (b.bit()) b.lire(i === 2 ? 3 : 4);
+          let n = nl;
+          for (let i = 0; i < nf + ns + nb; i++) { n += b.bit() ? 2 : 1; b.lire(4); }
+          canaux = n === 8 ? 7 : n <= 6 ? n : 0;
+        }
+      }
+      Object.assign(p, { freq: FREQS[fi] || 48000, canaux: canaux || 2, config: n16((objet << 11) | (fi << 7) | ((canaux || 2) << 3)) });
+    } else if (p.codec === 'ac-3' || p.codec === 'ec-3') {
+      if (d[0] !== 0x0b || d[1] !== 0x77) return;
+      const a = p.codec === 'ac-3' ? lireAc3(d) : lireEac3(d);
+      if (!a) return;
+      Object.assign(p, { freq: a.freq, canaux: a.canaux });
+    } else if (p.codec === 'mpa') {
+      if (d[0] !== 0xff || (d[1] & 0xe0) !== 0xe0) return;
+      const couche = 4 - ((d[1] >> 1) & 3), v1 = (d[1] >> 3) & 1;
+      if (couche !== 3) { p.codec = ''; p.nomCodec = 'MP2'; config.set(p.pid, true); return; }
+      Object.assign(p, { codec: 'mp3', freq: [[11025, 12000, 8000], [44100, 48000, 32000]][v1][(d[2] >> 2) & 3] || 44100, canaux: (d[3] >> 6) === 3 ? 1 : 2 });
+    }
+    config.set(p.pid, true);
+  }
+  // Reconstitue les paquets PES d'une piste ; « fini » reçoit chaque paquet complet.
+  accumuler(pid, debut, charge, fini) {
+    let e = this.pes.get(pid);
+    if (debut) {
+      if (e && e.morceaux.length) this.sortir(e, fini);
+      if (charge[0] !== 0 || charge[1] !== 0 || charge[2] !== 1) { this.pes.delete(pid); return; }
+      const drap = charge[7], tete = 9 + charge[8], lire = (o) => ((charge[o] & 0x0e) * 2 ** 29) + (charge[o + 1] << 22) + ((charge[o + 2] & 0xfe) << 14) + (charge[o + 3] << 7) + (charge[o + 4] >> 1);
+      const pts = drap & 0x80 ? lire(9) : null, dts = drap & 0x40 ? lire(14) : pts;
+      e = { pid, pts, dts, morceaux: [charge.subarray(tete)], octets: this.octets };
+      this.pes.set(pid, e);
+    } else if (e) e.morceaux.push(charge);
+  }
+  sortir(e, fini) {
+    const data = e.morceaux.length === 1 ? e.morceaux[0].slice() : coller(...e.morceaux);
+    e.morceaux = [];
+    fini({ pts: e.pts, dts: e.dts, data, octets: e.octets });
+  }
+  // Heure en secondes depuis le début du film ; les horloges TS repartent de zéro toutes les 26 heures.
+  heureDe(x) {
+    if (x == null) return null;
+    if (this.origine == null) this.origine = x;
+    let d = x - this.origine;
+    if (d < -(2 ** 32)) d += 2 ** 33; else if (d > 2 ** 32) d -= 2 ** 33;
+    return d / 90000;
+  }
+  choisir(ids) { this.choix = new Map(this.pistes.filter((p) => ids.has(p.id)).map((p) => [p.pid, p])); }
+  index() { return Promise.resolve(null); }
+
+  // Première heure d'image clé trouvée à partir d'un endroit, ou null. « apart » : sans déplacer la lecture.
+  async heureVers(p, apart, limite = 4e6) {
+    p = Math.floor(p / this.pas) * this.pas;
+    const video = this.pistes.find((x) => x.type === 'video'), fin = Math.min(this.src.total || Infinity, p + limite);
+    while (p < fin) {
+      const b = await this.src.lire(p, Math.min(1 << 18, fin - p), apart);
+      if (b.length < this.pas) return null;
+      for (let i = 0; i + this.pas <= b.length; i += this.pas) {
+        const k = b.subarray(i + this.decal, i + this.decal + 188);
+        if (k[0] !== 0x47 || !(k[1] & 64) || !video || (((k[1] & 31) << 8) | k[2]) !== video.pid) continue;
+        const af = (k[3] >> 4) & 3; let o = 4; if (af & 2) o += 1 + k[4];
+        const c = k.subarray(o);
+        if (o >= 188 || c[0] || c[1] || c[2] !== 1 || !(c[7] & 0x80)) continue;
+        const pts = ((c[9] & 0x0e) * 2 ** 29) + (c[10] << 22) + ((c[11] & 0xfe) << 14) + (c[12] << 7) + (c[13] >> 1), t = this.heureDe(pts);
+        // Image clé : drapeau « accès aléatoire » de l'en-tête, sinon on accepte le premier paquet d'image.
+        if ((af & 2) && k[4] && (k[5] & 0x40)) return { p: p + i, t };
+        if (!(af & 2) || !k[4]) return { p: p + i, t, douteux: true };
+      }
+      p += b.length - (b.length % this.pas);
+    }
+    return null;
+  }
+  async placer(t) {
+    this.file = []; this.pes.clear(); this.premiere = true;
+    if (t <= 0.5) { this.pos = 0; this.approx = false; return; }
+    const total = this.src.total, duree = this.duree || this.dureeEstimee();
+    let a = 0, ta = 0, z = total, tz = duree;
+    for (const [pos, x] of this.reperes) if (x <= t && pos > a) { a = pos; ta = x; } else if (x > t && pos < z) { z = pos; tz = x; }
+    this.pos = a;
+    if (!total || !duree) return;
+    // Trois essais au plus, en visant un peu avant : on accepte d'arriver jusqu'à 20 secondes plus tôt.
+    for (let k = 0; k < 4 && z - a > 2e6; k++) {
+      const vise = t - 6, p = Math.max(a, Math.min(z - 1e6, a + (z - a) * Math.max(0, vise - ta) / Math.max(1, tz - ta)));
+      const r = await this.heureVers(p, true);
+      if (!r) { z = p; continue; }
+      this.reperes.set(r.p, r.t);
+      if (r.t <= t && t - r.t < 20) { this.pos = r.p; break; }
+      if (r.t <= t) { a = this.pos = r.p; ta = r.t; } else { z = p; tz = r.t; }
+    }
+    // Arrivé presque au bout bien avant l'heure voulue : le fichier est plus court que la durée annoncée.
+    if (t - ta > 30 && total - this.pos < total * 0.03 && this.pos > 0) { this.duree = ta * total / this.pos; this.dureeChangee = true; }
+  }
+  dureeEstimee() { let m = 0, mp = 0; for (const [p, t] of this.reperes) if (p > mp) { mp = p; m = t; } return mp > 2e7 && this.src.total ? m * this.src.total / mp : 0; }
+
+  async suivant() {
+    for (;;) {
+      if (this.file.length) return this.file.shift();
+      const b = this.src.vue(this.pos, this.pas * 64) || await this.src.lire(this.pos, this.pas * 64);
+      if (b.length < this.pas) {
+        // Fin du fichier : les derniers paquets partent tels quels.
+        for (const e of [...this.pes.values()]) if (e.morceaux.length) this.sortir(e, (x) => this.decouper(this.choix.get(e.pid), x));
+        this.pes.clear();
+        return this.file.length ? this.file.shift() : null;
+      }
+      for (let i = 0; i + this.pas <= b.length; i += this.pas) {
+        const k = b.subarray(i + this.decal, i + this.decal + 188);
+        if (k[0] !== 0x47) continue;
+        const pid = ((k[1] & 31) << 8) | k[2], piste = this.choix.get(pid);
+        if (!piste) continue;
+        const af = (k[3] >> 4) & 3; let o = 4; if (af & 2) o += 1 + k[4];
+        if (!(af & 1) || o >= 188) continue;
+        this.octets = this.pos + i;
+        this.accumuler(pid, (k[1] & 64) !== 0, k.subarray(o), (x) => this.decouper(piste, x));
+      }
+      this.pos += b.length - (b.length % this.pas);
+    }
+  }
+  // Un paquet PES devient une image, ou une suite de trames de son.
+  decouper(p, x) {
+    const t = this.heureDe(x.pts);
+    if (t == null || !p) return;
+    if (p.type === 'video') {
+      const nal = [];
+      let cle = false;
+      for (const u of unites(x.data)) { const k = u[0] & 31; if (k === 9 || k === 7 || k === 8 || !u.length) continue; if (k === 5) cle = true; nal.push(n32(u.length), u); }
+      if (!nal.length) return;
+      if (cle) this.reperes.set(x.octets, t);
+      this.file.push({ piste: p, t, dts: this.heureDe(x.dts), cle, data: coller(...nal), duree: 0 });
+      return;
+    }
+    // Une trame peut être coupée entre deux paquets : le reste attend le paquet suivant.
+    const reste = p.reste, d = reste ? coller(reste, x.data) : x.data;
+    p.reste = null;
+    if (p.codec !== 'mp4a' && p.codec !== 'ac-3') { this.file.push({ piste: p, t, cle: true, data: d, duree: 0 }); return; }
+    const aac = p.codec === 'mp4a', ech = aac ? 1024 : 1536;
+    let o = 0, n = 0;
+    while (o + 7 <= d.length) {
+      let l, tete = 0;
+      if (aac) { if (d[o] !== 0xff || (d[o + 1] & 0xf0) !== 0xf0) { o++; continue; } l = ((d[o + 3] & 3) << 11) | (d[o + 4] << 3) | (d[o + 5] >> 5); tete = d[o + 1] & 1 ? 7 : 9; if (l <= tete) { o++; continue; } }
+      else { if (d[o] !== 0x0b || d[o + 1] !== 0x77) { o++; continue; } l = ((TAILLES_AC3[d[o + 4] & 63] || [])[d[o + 4] >> 6] || 0) * 2; if (!l) { o++; continue; } }
+      if (o + l > d.length) break;
+      this.file.push({ piste: p, t: t + n * ech / p.freq, cle: true, data: d.slice(o + tete, o + l), duree: ech / p.freq, suite: n > 0 || Boolean(reste) });
+      o += l; n++;
+    }
+    if (o < d.length && d.length - o < 8192) p.reste = d.slice(o);
+  }
+}
+
 // ---------- Sous-titres ----------
 
 const nettoyer = (s) => s.replace(/\{[^}]*\}/g, '').replace(/<\/?(?:font|c|v|lang|ruby|rt|b|u|i|s)[^>]*>/gi, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/\r/g, '').replace(/[ \t]+\n/g, '\n').trim();
@@ -359,8 +668,9 @@ async function ouvrirFichier(src) {
   if (entier(e.subarray(0, 4)) === 0x1a45dfa3) return new Mkv(src);
   const nom = LATIN(e.subarray(4, 8));
   if (/^(ftyp|moov|free|skip|wide|mdat|styp)$/.test(nom)) return new Mp4(src);
+  if (e[0] === 0x47 || e[4] === 0x47) return new Ts(src);
   const riff = LATIN(e.subarray(0, 4)) === 'RIFF';
   throw Object.assign(new Error('format'), { format: riff ? 'AVI' : e[0] === 0x47 ? 'ts' : e[0] === 0x3c || e[0] === 0x7b ? 'page' : 'inconnu' });
 }
 
-if (typeof module !== 'undefined') module.exports = { Mkv, Mp4, ouvrirFichier, sousTitre };
+if (typeof module !== 'undefined') module.exports = { Mkv, Mp4, Ts, ouvrirFichier, sousTitre };

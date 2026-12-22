@@ -14,7 +14,8 @@ class Film {
     const { depart = 0, audio, sait } = this.demande;
     await this.res.preparer();
     this.f = await ouvrirFichier(this.res);
-    const { duree, pistes } = await this.f.ouvrir();
+    this.f.quandIndex = () => this.garder(); // l'index sert à toutes les reprises : on le range dès qu'il est lu
+    const { duree, pistes } = await this.f.ouvrir(depart);
     this.duree = duree;
     const video = pistes.filter((p) => p.type === 'video' && p.codec).sort((a, b) => (b.l * b.h) - (a.l * a.h))[0];
     if (!video) { const v = pistes.find((p) => p.type === 'video'); throw Object.assign(new Error('codec'), { format: v ? v.nomCodec : 'inconnu' }); }
@@ -26,6 +27,7 @@ class Film {
     this.textes = pistes.filter((p) => p.type === 'texte' && p.codec);
     this.images = new Images(video);
     this.brancher(this.meilleurSon(audio));
+    if (!this.f.duree && this.demande.duree) this.f.duree = this.demande.duree; // TS : la durée vient du catalogue
     await this.f.placer(depart);
     this.depart = depart;
     this.dire({ type: 'infos', duree, mimeV: this.mimeV, l: video.dl && !video.du ? video.dl : video.l, h: video.dh && !video.du ? video.dh : video.h, codecVideo: video.codec, hdr: Boolean(video.couleur && [16, 18].includes(video.couleur.transfert)),
@@ -52,24 +54,31 @@ class Film {
   async placer(t, tour, son) {
     this.tour = tour;
     this.depart = t;
-    const index = this.f.cues;
+    if (this.occupe) this.res.changer();
     if (son != null) { const p = this.sons.find((x) => x.id === son && x.ok); if (p) this.brancher(p); } else if (this.son) this.son.vider();
     this.images.vider();
     this.aPlacer = t;
     this.initSon = false; this.initVideo = false; this.debut = true; this.fini = false;
     await this.suite(tour);
-    if (!index && this.f.cues) this.garder();
   }
   async suite(tour) {
     if (this.occupe) { this.encore = tour; return; }
     this.occupe = true;
     try {
-      do { this.encore = 0; if (tour !== this.tour) tour = this.tour; await this.lot(tour); } while (this.encore && this.encore === this.tour);
+      do {
+        this.encore = 0; tour = this.tour;
+        try { await this.lot(tour); } catch (e) { if (!e.change) throw e; this.encore = this.tour; } // un saut a interrompu l'attente
+      } while (this.encore && this.encore === this.tour);
     } catch (e) { if (!this.res.ferme) this.dire({ type: 'erreur', code: e.code || 0, format: e.format || '', texte: String(e.message || e) }); }
     this.occupe = false;
   }
   async lot(tour) {
-    if (this.aPlacer != null) { const t = this.aPlacer; this.aPlacer = null; await this.f.placer(t); if (tour !== this.tour) { this.encore = this.tour; return; } }
+    if (this.aPlacer != null) {
+      const t = this.aPlacer; await this.f.placer(t);
+      if (this.f.dureeChangee) { this.f.dureeChangee = false; this.dire({ type: 'duree', duree: this.f.duree }); }
+      if (tour !== this.tour) { this.encore = this.tour; return; }
+      this.aPlacer = null;
+    }
     if (this.fini) { this.dire({ type: 'lot', tour, fin: true, jusqua: this.jusqua }); return; }
     const im = this.images, textes = [], mini = this.debut ? 0.5 : 1.6, maxi = this.debut ? 1.2 : 4;
     let n = 0, poids = 0;

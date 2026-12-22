@@ -7,7 +7,9 @@
 const BLOC = 512 << 10;
 const PRES = 4 << 20;             // en dessous, on attend la connexion en cours au lieu d'en rouvrir une
 const AVANCE_DISQUE = 1600e6;     // avance maximale quand le téléphone peut la ranger
-const DERRIERE = 250e6;           // déjà vu, gardé pour revenir en arrière sans recharger
+const PLACE = 1900e6;             // tout ce qu'un film en cours peut occuper : au-delà, le plus loin de la tête s'efface
+const DERRIERE = 250e6;           // déjà vu, gardé en dernier ressort
+const A_RANGER = 40;              // blocs reçus pas encore rangés : au-delà, on laisse le téléphone souffler
 const MUET = 12000;               // serveur silencieux : on rouvre la connexion
 
 function ouvrirBase() {
@@ -45,7 +47,12 @@ class Reserve {
     this.total = 0;
     this.plages = null;           // le serveur sait-il reprendre au milieu ? (inconnu au départ)
     this.net = null; this.rappel = null; this.essais = 0; this.souci = null; this.echec = null;
-    this.tete = 0; this.voulu = null; this.reveils = []; this.ferme = false; this.repos = false;
+    this.tete = -1;               // bloc en cours de lecture (aucun tant que la lecture n'a pas choisi sa place)
+    this.voulu = null;            // bloc que la lecture attend
+    this.ecart = null;            // bloc lu à part (l'index, au bout du fichier) : il ne déplace pas la tête
+    this.rassasie = false;        // avance pleine : on laisse redescendre avant de rouvrir une connexion
+    this.generation = 0;          // change à chaque saut : ce que la lecture attendait avant ne compte plus
+    this.reveils = []; this.ferme = false; this.repos = false; this.recuA = 0;
     this.usage = 0; this.recus = []; this.ecrits = []; this.ecrit = false;
     this.tic = setInterval(() => this.battre(), 1000);
   }
@@ -97,11 +104,11 @@ class Reserve {
       try {
         await this.transaction(['blocs'], 'readwrite', (b) => { for (const i of lot) { const m = this.mem.get(i); if (m) b.put(m.buf, [this.cle, i]); } });
         for (const i of lot) { const m = this.mem.get(i); if (m) { m.garde = true; this.disque.add(i); } }
-        await this.elaguer(DERRIERE);
+        await this.elaguer();
       } catch {
         // Plus de place : on libère ce qui est déjà vu ; si ça ne suffit pas, la réserve reste en mémoire vive.
         const avant = this.disque.size;
-        await this.elaguer(20e6).catch(() => {});
+        await this.elaguer(true).catch(() => {});
         if (this.disque.size >= avant) { this.plein = true; if (this.garder) { this.ecrits.unshift(...lot); this.raccrocher(); break; } this.base = null; break; }
         this.ecrits.unshift(...lot);
       }
@@ -109,10 +116,15 @@ class Reserve {
     }
     this.ecrit = false;
   }
-  async elaguer(garder) {
+  // Ce qui est déjà là reste tant qu'il y a de la place : un saut en arrière ne redemande rien. Sinon, le plus loin derrière la tête part d'abord.
+  async elaguer(urgent) {
     if (this.garder) return;
-    const limite = this.tete - Math.ceil(garder / BLOC), vieux = [];
-    for (const i of this.disque) if (i < limite) vieux.push(i);
+    const t = this.tete, pres = Math.ceil((urgent ? 20e6 : DERRIERE) / BLOC), trop = urgent ? Infinity : this.disque.size - Math.floor(PLACE / BLOC);
+    if (trop <= 0) return;
+    const loin = [...this.disque].filter((i) => i < t - pres).sort((a, b) => a - b);
+    let bout = t; while (urgent && this.complet(bout)) bout++;
+    if (urgent || loin.length < trop) loin.push(...[...this.disque].filter((i) => i > (urgent ? bout : t + AVANCE_DISQUE / BLOC)).sort((a, b) => b - a));
+    const vieux = urgent ? loin : loin.slice(0, trop);
     if (!vieux.length) return;
     await this.transaction(['blocs'], 'readwrite', (b) => { for (const i of vieux) b.delete([this.cle, i]); });
     for (const i of vieux) this.disque.delete(i);
@@ -128,24 +140,33 @@ class Reserve {
   // ----- Lecture -----
 
   // Immédiat : les octets demandés s'ils sont déjà en mémoire d'un seul tenant, sinon null.
-  vue(pos, n) {
+  // « apart » : lecture qui ne suit pas le film (index, repérage) ; la tête ne bouge pas.
+  vue(pos, n, apart) {
     for (const x of this.extras) if (pos >= x.pos && pos + n <= x.pos + x.buf.length) return x.buf.subarray(pos - x.pos, pos - x.pos + n);
     const i = Math.floor(pos / BLOC), o = pos - i * BLOC, m = this.mem.get(i);
     if (!m || o + n > m.plein) return null;
     m.n = ++this.usage;
-    this.avancer(i);
+    if (!apart) this.avancer(i);
     return m.buf.subarray(o, o + n);
   }
+  // Cet endroit du fichier est-il déjà dans le téléphone ?
+  present(pos, n = 1) {
+    if (this.extras.some((x) => pos >= x.pos && pos + n <= x.pos + x.buf.length)) return true;
+    for (let i = Math.floor(pos / BLOC); i <= Math.floor((pos + n - 1) / BLOC); i++) { const m = this.mem.get(i); if (!this.disque.has(i) && !(m && m.plein >= Math.min(BLOC, pos + n - i * BLOC))) return false; }
+    return true;
+  }
+  // Jusqu'où le fichier est là d'un seul tenant, à partir de cet endroit.
+  bout(pos) { let i = Math.floor(pos / BLOC); if (!this.present(pos)) return pos; while (this.complet(i)) i++; return Math.min(this.total || Infinity, i * BLOC); }
   // Jusqu'à n octets ; moins seulement à la fin du fichier.
-  async lire(pos, n) {
-    const v = this.vue(pos, n);
+  async lire(pos, n, apart) {
+    const v = this.vue(pos, n, apart);
     if (v) return v;
     const out = new Uint8Array(n);
     let p = 0;
     while (p < n) {
       const x = this.extras.find((e) => pos + p >= e.pos && pos + p < e.pos + e.buf.length);
       if (x) { const d = pos + p - x.pos, k = Math.min(n - p, x.buf.length - d); out.set(x.buf.subarray(d, d + k), p); p += k; continue; }
-      const i = Math.floor((pos + p) / BLOC), o = pos + p - i * BLOC, m = await this.bloc(i, o);
+      const i = Math.floor((pos + p) / BLOC), o = pos + p - i * BLOC, m = await this.bloc(i, o, apart);
       if (!m) return out.subarray(0, p);
       const k = Math.min(n - p, m.plein - o);
       out.set(m.buf.subarray(o, o + k), p);
@@ -154,30 +175,45 @@ class Reserve {
     return out;
   }
   avancer(i) { if (i !== this.tete) { this.tete = i; if (!this.net && !this.rappel) this.planifier(); } }
-  async bloc(i, o) {
+  // La lecture part ailleurs : on n'attend plus l'ancien endroit.
+  changer() { this.generation++; this.voulu = null; this.reveiller(); }
+  async bloc(i, o, apart) {
+    const g = this.generation;
+    if (!apart) this.tete = i;
     for (;;) {
       if (this.ferme) throw new Error('fermé');
+      if (!apart && g !== this.generation) throw Object.assign(new Error('changé'), { change: true });
       if (this.echec) throw this.echec;
       if (this.total && i * BLOC + o >= this.total) return null;
       let m = this.mem.get(i);
-      if (m && m.plein > o) { m.n = ++this.usage; this.voulu = null; this.avancer(i); return m; }
+      if (m && m.plein > o) { m.n = ++this.usage; if (apart) this.ecart = null; else { this.voulu = null; this.avancer(i); } return m; }
       if (this.disque.has(i) && this.base) {
         const [buf] = await this.transaction(['blocs'], 'readonly', (b) => [b.get([this.cle, i])]).catch(() => []);
-        if (buf) { m = { buf, plein: buf.length, garde: true, n: ++this.usage }; this.mem.set(i, m); this.tete = i; this.alleger(); continue; }
+        if (buf) { m = { buf, plein: buf.length, garde: true, n: ++this.usage }; this.mem.set(i, m); this.alleger(); continue; }
         this.disque.delete(i);
+        continue;
       }
-      if (!this.voulu || this.voulu.i !== i) this.voulu = { i, depuis: Date.now() };
+      const attendu = apart ? 'ecart' : 'voulu';
+      if (!this[attendu] || this[attendu].i !== i) this[attendu] = { i, depuis: Date.now() };
       this.planifier();
       await new Promise((ok) => this.reveils.push(ok));
     }
   }
+  // Attend qu'un morceau soit arrivé, sans dépasser un délai.
+  async amorcer(pos, n, limite) {
+    const fin = Date.now() + limite;
+    while (!this.present(pos, n) && this.net && !this.ferme && Date.now() < fin) await new Promise((ok) => { this.reveils.push(ok); setTimeout(ok, 250); });
+  }
+  // Octets par seconde reçus ces dernières secondes.
+  vitesse() { const s = Math.floor(Date.now() / 1000), l = this.recus.filter((x) => x[0] < s); return l.length ? l.reduce((a, x) => a + x[1], 0) / Math.max(1, s - l[0][0]) : 0; }
   reveiller() { const r = this.reveils; this.reveils = []; for (const f of r) f(); }
 
   // ----- Réseau -----
 
   complet(i) { const m = this.mem.get(i); return this.disque.has(i) || Boolean(m && !m.encours); }
+  get avanceMax() { return this.base ? Math.floor(AVANCE_DISQUE / BLOC) : this.memoire; }
   manquant(de) {
-    const max = this.garder && this.base ? (this.total ? Math.ceil(this.total / BLOC) : 1e6) : this.base ? Math.floor(AVANCE_DISQUE / BLOC) : this.memoire;
+    const max = this.garder && this.base ? (this.total ? Math.ceil(this.total / BLOC) : 1e6) : this.avanceMax;
     for (let i = de; i < de + max; i++) { if (this.total && i * BLOC >= this.total) return null; if (!this.complet(i)) return i; }
     return null;
   }
@@ -185,13 +221,18 @@ class Reserve {
   prochain() { const i = this.manquant(this.tete); return i == null && this.garder && this.total ? this.manquant(0) : i; }
   entier() { return this.total > 0 && this.manquant(0) == null && !this.ecrits.length; }
   planifier() {
-    if (this.ferme || this.echec || this.plein || (this.repos && !this.voulu)) return;
-    const cible = this.voulu ? this.voulu.i : this.prochain();
+    const presse = this.voulu || this.ecart;
+    if (this.ferme || this.echec || this.plein || this.repos === 'dormir' || (!presse && (this.repos || this.tete < 0))) return;
+    const cible = presse ? presse.i : this.prochain();
     if (cible == null) return;
+    // Chaque nouvelle connexion peut être refusée un moment : avance pleine, on la laisse fondre d'un bon tiers avant d'en rouvrir une.
+    if (!presse && this.rassasie) { if (cible - this.tete > this.avanceMax * 0.6) return; this.rassasie = false; }
     const r = this.net;
     if (r) {
-      if (!this.voulu || this.plages === false) return;
+      if (!presse || this.plages === false) return;
       if (r.i <= cible && (cible - r.i) * BLOC <= PRES) return;
+      // Presque au bout du fichier : une réponse finie proprement libère la place plus vite qu'une réponse coupée.
+      if (r.ou && this.total - r.ou < 1 << 20) return;
       this.raccrocher();
     } else if (this.rappel) return;
     this.appeler(this.plages === false ? 0 : cible);
@@ -216,8 +257,8 @@ class Reserve {
     if (rep.status === 416) { this.total = this.total || de; r.mort = true; this.net = null; r.ctl.abort(); this.reveiller(); return; }
     if (!rep.ok || !rep.body) { this.perdu(r, rep.status || 1); return; }
     if (rep.status === 200 && de > 0) { this.plages = false; r.i = 0; } else if (rep.status === 206) this.plages = true;
-    const long = Number(rep.headers.get('content-length')) || 0, debut = r.i * BLOC;
-    if (long && !this.total) { this.total = debut + long; this.noterFilm(); }
+    const long = Number(rep.headers.get('content-length')) || 0, debut = r.i * BLOC, entier_ = /\/(\d+)\s*$/.exec(rep.headers.get('content-range') || '');
+    if (!this.total && (entier_ || long)) { this.total = entier_ ? Number(entier_[1]) : debut + long; this.noterFilm(); }
     const lecteur = rep.body.getReader();
     let ou = debut;
     try {
@@ -225,7 +266,7 @@ class Reserve {
         const { done, value } = await lecteur.read();
         if (r.mort) return;
         if (done) break;
-        r.dernier = Date.now();
+        r.dernier = this.recuA = Date.now();
         this.essais = 0;
         this.souci = null;
         this.compter(value.length);
@@ -237,14 +278,17 @@ class Reserve {
             m.buf.set(value.subarray(p, p + k), o);
             m.plein = o + k;
           }
-          p += k; ou += k;
+          p += k; r.ou = ou += k;
           if (o + k === BLOC) { this.finir(r.i); r.i++; }
         }
         this.reveiller();
+        // Le réseau va plus vite que le rangement : sans cette attente, la mémoire déborderait et la lecture passerait après.
+        while (this.ecrits.length > A_RANGER && this.base && !this.voulu && !this.ecart && !r.mort && !this.ferme) { r.dernier = Date.now(); await new Promise((ok) => setTimeout(ok, 20)); }
         if (r.mort) return;
         // La suite est déjà là, ou l'avance suffit : on rend la connexion.
         if (this.plages && this.complet(r.i) && ou === r.i * BLOC) { this.raccrocher(); this.planifier(); return; }
-        if (this.plages && !this.voulu && !this.garder && (r.i - this.tete) * BLOC > (this.base ? AVANCE_DISQUE : this.memoire * BLOC)) { this.raccrocher(); return; }
+        if (this.plages && this.repos && !this.voulu && !this.ecart) { this.raccrocher(); return; }
+        if (this.plages && !this.voulu && !this.ecart && !this.garder && r.i - this.tete > this.avanceMax) { this.rassasie = true; this.raccrocher(); return; }
       }
     } catch { if (!r.mort) this.perdu(r, 0); return; }
     if (this.total && ou < this.total) { this.perdu(r, 0); return; } // coupé en route
@@ -269,7 +313,7 @@ class Reserve {
     this.essais++;
     this.souci = { code, depuis: this.souci ? this.souci.depuis : Date.now(), essais: this.essais };
     if (code === 404 || code === 410) { this.echec = Object.assign(new Error('absent'), { code }); this.reveiller(); return; }
-    this.rappel = setTimeout(() => { this.rappel = null; this.planifier(); }, Math.min(5000, 250 + this.essais * 600));
+    this.rappel = setTimeout(() => { this.rappel = null; this.planifier(); }, Math.min(3000, 400 + this.essais * 350));
     this.battre();
   }
   compter(n) {
@@ -282,14 +326,19 @@ class Reserve {
     if (this.net && Date.now() - this.net.dernier > MUET) { this.perdu(this.net, 0); return; }
     this.planifier();
     let i = this.tete; while (this.complet(i)) i++;
-    const s = Math.floor(Date.now() / 1000), plein = this.recus.filter((x) => x[0] < s);
-    this.dire({ avance: Math.max(0, i - this.tete) * BLOC, vitesse: plein.length ? plein.reduce((a, x) => a + x[1], 0) / Math.max(1, s - plein[0][0]) : 0, total: this.total,
-      souci: this.souci && { code: this.souci.code, duree: Date.now() - this.souci.depuis }, attend: this.voulu ? Date.now() - this.voulu.depuis : 0, recu: this.disque.size * BLOC, entier: this.entier(), plein: Boolean(this.plein) });
+    this.dire({ avance: Math.max(0, i - this.tete) * BLOC, vitesse: this.vitesse(), total: this.total, recuA: this.recuA,
+      souci: this.souci && !this.repos && { code: this.souci.code, duree: Date.now() - this.souci.depuis }, attend: this.voulu ? Date.now() - this.voulu.depuis : 0, recu: this.disque.size * BLOC, entier: this.entier(), aRanger: this.ecrits.length, plein: Boolean(this.plein) });
   }
   reessayer() { this.echec = null; this.essais = 0; clearTimeout(this.rappel); this.rappel = null; this.planifier(); }
 
-  // Pause longue ou appli quittée : la connexion de l'abonnement est rendue tout de suite.
-  reposer(oui) { this.repos = oui; if (oui) { if (!this.voulu) this.raccrocher(); } else this.planifier(); }
+  // Pause longue : la connexion est rendue, sauf si la lecture attend encore quelque chose. « dormir » (appli quittée) : elle est rendue quoi qu'il arrive.
+  reposer(oui) {
+    this.repos = oui;
+    if (!oui) { this.planifier(); return; }
+    if (oui !== 'dormir' && this.voulu) return;
+    this.raccrocher();
+    this.essais = 0; this.souci = null;
+  }
 
   fermer() {
     if (this.ferme) return;

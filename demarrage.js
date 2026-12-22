@@ -73,9 +73,9 @@ formulaire.addEventListener('submit', async (e) => {
 });
 
 // Vérifie un par un les points dont dépend la lecture, pour savoir lequel manque.
-async function diagnostic(dire) {
+async function diagnostic(dire, encore = () => true) {
   const ui = await slots();
-  dire(ui ? `Compte reconnu, ${ui.active} écran sur ${ui.max || '?'} utilisé.` : 'Le serveur ne répond pas.', Boolean(ui));
+  dire(ui ? 'Compte reconnu.' : 'Le serveur ne répond pas.', Boolean(ui));
   if (!ui) return;
   dire(MS ? 'Lecteur vidéo de l’iPhone disponible.' : 'Cet iPhone ne propose pas le lecteur nécessaire : il faut iOS 17.1 ou plus.', Boolean(MS));
   dire(sait('video/mp4; codecs="hvc1.2.4.L153.90"') ? 'Films 4K lisibles.' : 'Films 4K non lisibles sur cet appareil.', sait('video/mp4; codecs="hvc1.2.4.L153.90"'));
@@ -85,13 +85,36 @@ async function diagnostic(dire) {
   await loadMode('vod').catch(() => {});
   const g = S.byId.vod && S.byId.vod.values().next().value, v = g && g.v[0];
   if (!v) { dire('Aucun film dans le catalogue pour essayer.', false); return; }
+  // Un petit morceau, lu jusqu'au bout : une réponse coupée en route pourrait laisser la place comptée un moment.
   const c = new AbortController(), t = setTimeout(() => c.abort(), 15000);
   try {
-    const r = await fetch(streamUrl('movie', v.id, v.ext), { headers: { Range: 'bytes=1048576-' }, signal: c.signal, cache: 'no-store', credentials: 'omit' });
-    if (r.ok) { const l = r.body.getReader(), x = await l.read(); dire(x.value && x.value.length ? 'Un film répond.' : 'Le film répond, mais vide.', Boolean(x.value && x.value.length)); dire(r.status === 206 ? 'Reprise en cours de film possible.' : 'Le serveur ne permet pas de sauter dans un film.', r.status === 206); }
-    else dire(REFUSE.has(r.status) ? `Abonnement déjà utilisé ailleurs (code ${r.status}).` : `Le film est refusé (code ${r.status}).`, false);
+    const r = await fetch(streamUrl('movie', v.id, v.ext), { headers: { Range: 'bytes=1048576-1114111' }, signal: c.signal, cache: 'no-store', credentials: 'omit' });
+    if (r.status === 206) { const n = (await r.arrayBuffer()).byteLength; dire(n ? 'Un film répond.' : 'Le film répond, mais vide.', Boolean(n)); dire('Reprise en cours de film possible.', true); }
+    else if (r.ok) { dire('Un film répond.', true); dire('Le serveur ne permet pas de sauter dans un film.', false); }
+    else dire(REFUSE.has(r.status) ? `Le fournisseur refuse : il compte déjà une lecture sur ce compte (code ${r.status}).` : `Le film est refusé (code ${r.status}).`, false);
+    if (REFUSE.has(r.status)) { clearTimeout(t); await surveillerPlace(dire, encore); return; }
   } catch { dire('Le film ne répond pas.', false); }
   clearTimeout(t); c.abort();
+}
+
+// Qui occupe la place ? Le serveur ne le dit pas, mais son compteur le montre tant que l'appli ne lit rien :
+// libérée puis reprise aussitôt, c'est une autre lecture ; libérée pour de bon, c'était le reste d'une lecture finie.
+async function surveillerPlace(dire, encore) {
+  const heure = () => new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }), debut = Date.now();
+  let libreA = 0;
+  dire('Je regarde qui occupe la place. Gardez cette page ouverte, 5 minutes au plus.', true);
+  while (encore() && Date.now() - debut < 300000) {
+    await pause(3000);
+    if (Lecteur.actif || Telechargements.cours) { dire('Surveillance arrêtée : une lecture a commencé ici.', true); return; }
+    if (document.hidden) continue;
+    const p = await slots();
+    if (!p || !p.max) continue;
+    if (p.active < p.max) {
+      if (!libreA) { libreA = Date.now(); dire(`Place libérée à ${heure()}.`, true); }
+      else if (Date.now() - libreA > 20000) { dire('Elle reste libre : c’était la fin d’une lecture précédente, que le fournisseur comptait encore. Vous pouvez lancer un film.', true); return; }
+    } else if (libreA) { dire(`Reprise à ${heure()} par une autre lecture. Elle ne vient pas de cet iPhone : un autre appareil ou une autre personne utilise ces codes en ce moment.`, false); return; }
+  }
+  if (encore()) dire('La place est restée prise 5 minutes sans interruption. Si aucun de vos appareils ne lit, quelqu’un d’autre utilise ces codes, ou le compteur du fournisseur est bloqué : contactez-le.', false);
 }
 
 document.addEventListener('touchstart', () => {}, { passive: true }); // sans cet abonné, Safari n'applique pas :active

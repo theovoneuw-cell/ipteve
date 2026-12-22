@@ -820,7 +820,7 @@ function pageCompte() {
     toast(r.every((x) => x.status === 'fulfilled') ? 'Catalogue à jour.' : 'Le serveur n’a pas tout renvoyé.');
     peindre();
   } }, 'Mettre à jour le catalogue');
-  const tester = h('button', { class: 'cta douce large', onclick: async () => { tester.disabled = true; essai.replaceChildren(); await diagnostic((t, ok) => essai.append(h('p', { class: ok ? 'bon' : 'mauvais' }, t))); tester.disabled = false; } }, 'Tester la connexion');
+  const tester = h('button', { class: 'cta douce large', onclick: async () => { tester.disabled = true; essai.replaceChildren(); await diagnostic((t, ok) => essai.append(h('p', { class: ok ? 'bon' : 'mauvais' }, t)), () => el.isConnected); tester.disabled = false; } }, 'Tester la connexion');
   const partage = h('input', { type: 'checkbox', role: 'switch', 'aria-label': 'Passer du Mac à l’iPhone' }), etatMac = h('small', { role: 'status' });
   const nomMac = h('input', { type: 'text', class: 'champ', placeholder: 'Nom du Mac', 'aria-label': 'Nom du Mac', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'done', value: store.get('relais-mac', '').replace(/(\.local)?:8799$/, '') });
   const reglageMac = h('form', { class: 'nom-mac', onsubmit: (e) => { e.preventDefault(); nomMac.blur(); } }, nomMac, etatMac);
