@@ -104,7 +104,7 @@ const Catalogue = {
     const n = ++this.seq;
     return new Promise((done, fail) => {
       this.jobs.set(n, { mode, done, fail });
-      this.worker.postMessage({ n, mode, source, profil: S.profile });
+      this.worker.postMessage({ n, mode, source, profil: S.profile, francais: store.get('francais', true) });
     });
   },
   oublier() { if (!this.worker) this.start(); this.worker.postMessage({ oublier: true }); },

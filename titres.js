@@ -171,7 +171,35 @@ const Titres = (() => {
     return { nom: m ? s.slice(m[0].length) : s, rubrique: false };
   }
 
-  return { analyser, categorie, chaine, norm };
+  // ---------- En français, ou pas ----------
+  // Rend 'fr', 'autre', ou '' quand le nom ne dit rien. Un code en tête (« |FR| », « UK| », « AR - ») l'emporte ; sinon, les mots.
+  const EN_FRANCAIS = new Set(['VF', 'VFQ', 'Multi', 'VOST']);
+  const MOTS_FR = /\b(?:france|french|francaise?s?|vf|vff|vfq|vostfr|truefrench|quebec)\b/;
+  const MOTS_AUTRES = new RegExp('\\b(?:english|anglaise?s?|united kingdom|great britain|british|ireland|irish|america|american|usa|canada|australia|german|germany|deutsch|deutschland|allemande?s?|allemagne|austria|'
+    + 'spain|spanish|espagne|espagnole?s?|espana|latino|latin america|mexico|ital(?:y|ia|ian|iano|ien|ienne|iens|ie)|portugal|portugues|portugaise?s?|bra[sz]il|brasileiro|netherlands|nederland|holland|dutch|'
+    + 'turk|turks|turkish|turkey|turkiye|turquie|turcs?|turques?|arab|arabe?s?|arabic|arabia|maghreb|maroc|morocco|algerie|algeria|tunisie|tunisia|egypt|egypte|liban|lebanon|syria|iraq|kuwait|qatar|saudi|emirates|yemen|'
+    + 'poland|polish|polska|pologne|polonaise?s?|russia|russian|russie|russes?|romania|romanian|roumanie|greece|greek|grece|albania|albanian|albanie|india|indian|hindi|pakistan|urdu|punjabi|tamil|telugu|malayalam|bangla|bangladesh|'
+    + 'iran|persian|farsi|kurd|kurdish|kurdistan|afghan|afghanistan|china|chinese|sweden|swedish|suede|norway|norwegian|danish|denmark|finland|finnish|nordic|scandinavia|bulgaria|bulgarian|croatia|serbia|bosnia|slovenia|slovakia|'
+    + 'czech|hungary|hungarian|ukraine|macedonia|montenegro|ex ?yu|balkans?|israel|hebrew|somalia|philippines|thailand|vietnam|indonesia|malaysia|suisse|switzerland|belgium|belgique|belgie)\\b');
+  const CODES_NUS = /^(?:(?:4K|UHD|FHD|HD)[-_ ]+)?(FR|EN|UK|US|USA|DE|AR|TR|PL|PT|NL|RO|GR|RU|BR|ES|BE|CH)\s+(?=\S)/; // « UK SPORTS », sans séparateur
+  const codeLangue = (c) => (EN_FRANCAIS.has(LANGUES[c]) ? 'fr' : c === 'VO' ? '' : estLangue(c) || PAYS.has(c) ? 'autre' : '');
+  function codeDeTete(brut) {
+    const s = String(brut || '').normalize('NFKC').replace(/^[^\p{L}\p{N}|[(]+/u, '').replace(/\s+/g, ' ').trim(), vus = [];
+    enleverPrefixes(s, (c) => { const l = codeLangue(c); if (l) vus.push(l); });
+    if (!vus.length) { const m = CODES_NUS.exec(s); if (m) vus.push(codeLangue(m[1])); }
+    return vus.includes('fr') ? 'fr' : vus[0] || '';
+  }
+  function motsLangue(brut) {
+    const s = norm(String(brut || '').normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu, ' '));
+    return MOTS_FR.test(s) ? 'fr' : MOTS_AUTRES.test(s) ? 'autre' : '';
+  }
+  // Rubrique. Pour la télé, « FR| CHAINES ARABES » n'est pas en français ; pour un film, « FR - FILMS TURCS » l'est (doublé).
+  function langueRubrique(brut, tele) {
+    const c = codeDeTete(brut), m = motsLangue(brut);
+    return tele && c === 'fr' && m === 'autre' ? 'autre' : c || m;
+  }
+
+  return { analyser, categorie, chaine, norm, codeDeTete, langueRubrique, EN_FRANCAIS };
 })();
 
 if (typeof module !== 'undefined') module.exports = Titres;

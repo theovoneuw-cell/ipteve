@@ -848,6 +848,10 @@ function pageCompte() {
     peindre();
   } }, 'Mettre à jour le catalogue');
   const tester = h('button', { class: 'cta douce large', onclick: async () => { tester.disabled = true; essai.replaceChildren(); await diagnostic((t, ok) => essai.append(h('p', { class: ok ? 'bon' : 'mauvais' }, t)), () => el.isConnected); tester.disabled = false; } }, 'Tester la connexion');
+  const francais = h('input', { type: 'checkbox', role: 'switch', 'aria-label': 'En français seulement' });
+  francais.checked = store.get('francais', true);
+  // Le catalogue est rangé autrement : il est repris chez le fournisseur et l'accueil se refait.
+  francais.addEventListener('change', async () => { store.set('francais', francais.checked); francais.disabled = true; await Promise.allSettled([pause(240), ...Object.values(charges), ...Object.values(Catalogue.encours)]); Nav.vider(); viderCatalogue(); Catalogue.oublier(); Nav.ouvrir('accueil'); toast(francais.checked ? 'En français seulement.' : 'Toutes les langues sont affichées.'); });
   const partage = h('input', { type: 'checkbox', role: 'switch', 'aria-label': 'Passer du Mac à l’iPhone' }), etatMac = h('small', { role: 'status' });
   const nomMac = h('input', { type: 'text', class: 'champ', placeholder: 'Nom du Mac', 'aria-label': 'Nom du Mac', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', enterkeyhint: 'done', value: store.get('relais-mac', '').replace(/(\.local)?:8799$/, '') });
   const reglageMac = h('form', { class: 'nom-mac', onsubmit: (e) => { e.preventDefault(); nomMac.blur(); } }, nomMac, etatMac);
@@ -858,7 +862,7 @@ function pageCompte() {
   document.addEventListener('relais', direMac);
   direMac();
   const plusieurs = S.account && Number(S.account.max_connections) > 1; // chaque appareil a alors sa connexion
-  el.append(tete, grand, fiche, plusieurs ? '' : h('div', { class: 'partage' }, h('label', null, h('span', null, 'Passer du Mac à l’iPhone', h('small', null, 'Lancer une lecture sur l’un arrête l’autre, et les téléchargements se mettent en pause. Les deux se parlent par votre Wi‑Fi, sans passer par internet.')), partage), reglageMac),
+  el.append(tete, grand, fiche, h('div', { class: 'partage' }, h('label', null, h('span', null, 'En français seulement', h('small', null, 'Masque les films, séries et chaînes dans une autre langue. Les VOST, sous-titrés en français, restent.')), francais)), plusieurs ? '' : h('div', { class: 'partage' }, h('label', null, h('span', null, 'Passer du Mac à l’iPhone', h('small', null, 'Lancer une lecture sur l’un arrête l’autre, et les téléchargements se mettent en pause. Les deux se parlent par votre Wi‑Fi, sans passer par internet.')), partage), reglageMac),
     h('div', { class: 'pile-boutons' }, maj, tester, essai,
     h('button', { class: 'cta douce large', onclick: deconnecter }, 'Se déconnecter')),
   h('p', { class: 'note' }, 'Identifiants, favoris et reprises sont gardés dans cet iPhone, nulle part ailleurs.'));

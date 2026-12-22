@@ -25,6 +25,36 @@ const catsDe = (x) => {
   return [...new Set(ids.filter((v) => v != null && v !== '').map(String))];
 };
 
+// ---------- En français seulement ----------
+// Le nom du titre ou de la chaîne décide ; s'il ne dit rien, sa rubrique ; si elle ne dit rien non plus, on garde.
+// Un fournisseur qui n'indique nulle part le français n'est pas filtré : on viderait tout.
+function garderFrancais(mode, items, cats) {
+  const tele = mode === 'live', langues = new Map(cats.map((c) => [c.id, Titres.langueRubrique(c.brut, tele)])), sections = new Map();
+  let surs = 0;
+  const gardes = items.filter((x) => {
+    if (!x) return false;
+    const l = catsDe(x).map((c) => langues.get(c) || ''), nom = x.name || x.title || '';
+    let rub = l.includes('fr') ? 'fr' : l.length && l.every((v) => v === 'autre') ? 'autre' : '';
+    if (tele) {
+      // Dans une rubrique muette, un intertitre « #### ARABIC #### » vaut pour les chaînes qui le suivent.
+      const cle = catsDe(x)[0];
+      if (Titres.chaine(nom).rubrique) { const s = Titres.langueRubrique(nom.replace(/^[^\p{L}\p{N}]+/u, ''), true); sections.set(cle, s); return (rub || s) !== 'autre'; }
+      const c = Titres.codeDeTete(nom);
+      rub = c || rub || sections.get(cle) || '';
+    } else {
+      const c = Titres.codeDeTete(nom), v = c === 'fr' ? '' : Titres.analyser(nom, '').langue;
+      if (c === 'fr' || Titres.EN_FRANCAIS.has(v)) rub = 'fr';
+      else if (rub !== 'fr' && (c === 'autre' || (v && v !== 'VO' && !/\((?:US|UK|AU)\)/.test(nom)))) rub = 'autre';
+    }
+    if (rub === 'fr') surs++;
+    return rub !== 'autre';
+  });
+  if (surs < 20) return null;
+  // Un intertitre qui n'annonce plus aucune chaîne s'en va aussi.
+  const utiles = tele ? gardes.filter((x, i) => !Titres.chaine(x.name).rubrique || (gardes[i + 1] && !Titres.chaine(gardes[i + 1].name).rubrique && catsDe(gardes[i + 1])[0] === catsDe(x)[0])) : gardes;
+  return { items: utiles, ailleurs: new Set(cats.filter((c) => langues.get(c.id) === 'autre').map((c) => c.id)) };
+}
+
 // Films et séries : une fiche par œuvre, avec ses versions.
 function regrouper(mode, items) {
   const serie = mode === 'series';
@@ -110,11 +140,14 @@ function rangs(groupes) {
   };
 }
 
-onmessage = ({ data: { mode, n, cats, items } }) => {
+onmessage = ({ data: { mode, n, cats, items, francais } }) => {
   try {
-    const lesCats = categories(lire(cats));
-    const bruts = liste(lire(items));
+    let lesCats = categories(lire(cats)), bruts = liste(lire(items));
+    const tri = francais ? garderFrancais(mode, bruts, lesCats) : null, adultes = new Set(lesCats.filter((c) => c.adulte).map((c) => c.id));
+    if (tri) bruts = tri.items;
     const tout = mode === 'live' ? chaines(bruts) : regrouper(mode, bruts);
+    if (adultes.size) for (const g of tout) if (g.cats.some((c) => adultes.has(c))) g.adulte = true;
+    if (tri) lesCats = lesCats.filter((c) => !tri.ailleurs.has(c.id));
     const connues = new Set(lesCats.map((c) => c.id));
     if (tout.some((g) => !g.cats.some((c) => connues.has(c)))) {
       lesCats.push({ id: '~', nom: 'Autres', adulte: false });
@@ -122,8 +155,6 @@ onmessage = ({ data: { mode, n, cats, items } }) => {
     }
     const index = new Map(lesCats.map((c) => [c.id, []]));
     for (const g of tout) for (const c of g.cats) if (index.has(c)) index.get(c).push(g.pos);
-    const adultes = new Set(lesCats.filter((c) => c.adulte).map((c) => c.id));
-    if (adultes.size) for (const g of tout) if (g.cats.some((c) => adultes.has(c))) g.adulte = true;
     const r = mode === 'live' ? null : rangs(tout);
     const positions = lesCats.map((c) => { const a = Uint32Array.from(index.get(c.id)); if (r) a.sort((x, y) => r.ajout[x] - r.ajout[y]); return a; });
     postMessage({ n, debut: true, total: tout.length, cats: lesCats.map(({ id, nom, adulte }) => ({ id, nom, adulte })), positions, rangs: r });

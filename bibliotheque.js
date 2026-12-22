@@ -66,13 +66,13 @@ function distribuer(n, r) {
   envoyer({ n, fin: true });
 }
 
-self.addEventListener('message', async ({ data: { n, mode, source, profil, oublier } }) => {
+self.addEventListener('message', async ({ data: { n, mode, source, profil, oublier, francais } }) => {
   if (oublier) { magasin('readwrite', (s) => s.clear()).catch(() => {}); return; }
   const compte = profil.server + '|' + profil.user;
   try {
     if (source === 'garde') {
       const r = await magasin('readonly', (s) => s.get(mode));
-      if (!r || r.compte !== compte || r.version !== 1) { envoyer({ n, vide: true }); return; }
+      if (!r || r.compte !== compte || r.version !== 2 || r.francais !== francais) { envoyer({ n, vide: true }); return; }
       distribuer(n, r);
       return;
     }
@@ -80,10 +80,10 @@ self.addEventListener('message', async ({ data: { n, mode, source, profil, oubli
     const compter = (b) => { octets += b; if (octets - dit > 250000) { dit = octets; envoyer({ n, octets }); } };
     const [cats, items] = await Promise.all([telecharger(profil, SOURCES[mode].cats, 45000, compter), telecharger(profil, SOURCES[mode].items, 60000, compter)]);
     // catalogue.js répond par postMessage, en petits paquets : on les rassemble ici.
-    const r = { compte, version: 1, at: Date.now(), rows: [] };
+    const r = { compte, version: 2, francais, at: Date.now(), rows: [] };
     let erreur = '';
     self.postMessage = (m) => { if (m.erreur) erreur = m.erreur; else if (m.debut) Object.assign(r, { cats: m.cats, positions: m.positions, rangs: m.rangs }); else if (m.lot) for (const x of m.lot) r.rows.push(x); };
-    try { ranger({ data: { mode, n, cats, items } }); } finally { self.postMessage = envoyer; }
+    try { ranger({ data: { mode, n, cats, items, francais } }); } finally { self.postMessage = envoyer; }
     if (erreur) throw new Error(erreur);
     distribuer(n, r);
     if (r.rows.length) magasin('readwrite', (s) => s.put(r, mode)).catch(() => {});
