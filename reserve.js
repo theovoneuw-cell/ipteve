@@ -130,10 +130,12 @@ class Reserve {
     for (const i of vieux) this.disque.delete(i);
   }
   // Mémoire vive : on garde les blocs récents et ceux qui ne sont pas encore rangés.
+  // Blocs d'une recherche en cours (image clé lue à part) : ils vont servir tout de suite.
+  recherche(i) { const e = this.ecart ? this.ecart.i : Date.now() - (this.ecartA || 0) < 3000 ? this.ecartI : -99; return i >= e - 1 && i <= e + 8; }
   alleger() {
     const max = this.base ? this.memoire : this.memoire * 2;
     if (this.mem.size <= max) return;
-    const sortables = [...this.mem].filter(([i, m]) => (this.base ? m.garde : i < this.tete - 4 || i > this.tete + max) && !m.encours && Math.abs(i - this.tete) > 1).sort((a, b) => a[1].n - b[1].n);
+    const sortables = [...this.mem].filter(([i, m]) => (m.orphelin || ((this.base ? m.garde : i < this.tete - 4 || i > this.tete + max) && !m.encours)) && Math.abs(i - this.tete) > 1 && !this.recherche(i)).sort((a, b) => a[1].n - b[1].n);
     for (const [i] of sortables.slice(0, this.mem.size - max)) this.mem.delete(i);
   }
 
@@ -186,7 +188,7 @@ class Reserve {
       if (this.echec) throw this.echec;
       if (this.total && i * BLOC + o >= this.total) return null;
       let m = this.mem.get(i);
-      if (m && m.plein > o) { m.n = ++this.usage; if (apart) this.ecart = null; else { this.voulu = null; this.avancer(i); } return m; }
+      if (m && m.plein > o) { m.n = ++this.usage; if (apart) { this.ecart = null; this.ecartA = Date.now(); this.ecartI = i; } else { this.voulu = null; this.avancer(i); } return m; }
       if (this.disque.has(i) && this.base) {
         const [buf] = await this.transaction(['blocs'], 'readonly', (b) => [b.get([this.cle, i])]).catch(() => []);
         if (buf) { m = { buf, plein: buf.length, garde: true, n: ++this.usage }; this.mem.set(i, m); this.alleger(); continue; }
@@ -245,8 +247,9 @@ class Reserve {
     if (!r) return;
     r.mort = true;
     r.ctl.abort();
+    // Bloc entamé : gardé en mémoire tel quel (une lecture à part s'en sert), la suite sera reprise depuis son début.
     const m = this.mem.get(r.i);
-    if (m && m.encours) this.mem.delete(r.i); // bloc entamé : il sera repris en entier
+    if (m && m.encours) m.orphelin = true;
   }
 
   async appeler(i) {
@@ -275,6 +278,7 @@ class Reserve {
           if (!this.complet(r.i)) {
             let m = this.mem.get(r.i);
             if (!m) { m = { buf: new Uint8Array(BLOC), plein: 0, encours: true, n: ++this.usage }; this.mem.set(r.i, m); }
+            m.orphelin = false;
             m.buf.set(value.subarray(p, p + k), o);
             m.plein = o + k;
           }
@@ -287,8 +291,10 @@ class Reserve {
         if (r.mort) return;
         // La suite est déjà là, ou l'avance suffit : on rend la connexion.
         if (this.plages && this.complet(r.i) && ou === r.i * BLOC) { this.raccrocher(); this.planifier(); return; }
-        if (this.plages && this.repos && !this.voulu && !this.ecart) { this.raccrocher(); return; }
-        if (this.plages && !this.voulu && !this.ecart && !this.garder && r.i - this.tete > this.avanceMax) { this.rassasie = true; this.raccrocher(); return; }
+        // Une recherche (image clé lue à part) vient de servir : elle va sûrement lire la suite, on ne coupe pas encore.
+        const cherche = Date.now() - (this.ecartA || 0) < 2000;
+        if (this.plages && this.repos && !this.voulu && !this.ecart && !cherche) { this.raccrocher(); return; }
+        if (this.plages && !this.voulu && !this.ecart && !cherche && !this.garder && r.i - this.tete > this.avanceMax) { this.rassasie = true; this.raccrocher(); return; }
       }
     } catch { if (!r.mort) this.perdu(r, 0); return; }
     if (this.total && ou < this.total) { this.perdu(r, 0); return; } // coupé en route

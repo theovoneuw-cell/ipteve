@@ -579,13 +579,16 @@ class Ts {
   async placer(t) {
     this.file = []; this.pes.clear(); this.premiere = true;
     if (t <= 0.5) { this.pos = 0; this.approx = false; return; }
-    const total = this.src.total, duree = this.duree || this.dureeEstimee();
+    const duree = this.duree || this.dureeEstimee();
+    // Taille du fichier inconnue (l'iPhone ne voit pas cet en-tête chez un autre site) : on l'estime au débit du début.
+    let total = this.src.total;
+    if (!total && duree) { const d = await this.debit(); if (d) total = Math.round(d * duree); }
     let a = 0, ta = 0, z = total, tz = duree;
     for (const [pos, x] of this.reperes) if (x <= t && pos > a) { a = pos; ta = x; } else if (x > t && pos < z) { z = pos; tz = x; }
     this.pos = a;
     if (!total || !duree) return;
     // Trois essais au plus, en visant un peu avant : on accepte d'arriver jusqu'à 20 secondes plus tôt.
-    for (let k = 0; k < 4 && z - a > 2e6; k++) {
+    for (let k = 0; k < (this.src.total ? 4 : 6) && z - a > 2e6; k++) {
       const vise = t - 6, p = Math.max(a, Math.min(z - 1e6, a + (z - a) * Math.max(0, vise - ta) / Math.max(1, tz - ta)));
       const r = await this.heureVers(p, true);
       if (!r) { z = p; continue; }
@@ -594,7 +597,14 @@ class Ts {
       if (r.t <= t) { a = this.pos = r.p; ta = r.t; } else { z = p; tz = r.t; }
     }
     // Arrivé presque au bout bien avant l'heure voulue : le fichier est plus court que la durée annoncée.
-    if (t - ta > 30 && total - this.pos < total * 0.03 && this.pos > 0) { this.duree = ta * total / this.pos; this.dureeChangee = true; }
+    if (this.src.total && t - ta > 30 && total - this.pos < total * 0.03 && this.pos > 0) { this.duree = ta * total / this.pos; this.dureeChangee = true; }
+  }
+  // Octets par seconde de film, d'après les images clés déjà vues ; sinon une image clé lue à 4 Mo du début.
+  async debit() {
+    let mp = 0, m = 0;
+    for (const [p, t] of this.reperes) if (p > mp && t > 1) { mp = p; m = t; }
+    if (mp < 2e6) { const r = await this.heureVers(4e6, true, 2e6).catch(() => null); if (r && r.t > 1) { this.reperes.set(r.p, r.t); mp = r.p; m = r.t; } }
+    return mp >= 2e6 && m > 1 ? mp / m : 0;
   }
   dureeEstimee() { let m = 0, mp = 0; for (const [p, t] of this.reperes) if (p > mp) { mp = p; m = t; } return mp > 2e7 && this.src.total ? m * this.src.total / mp : 0; }
 
