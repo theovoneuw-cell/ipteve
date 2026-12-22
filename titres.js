@@ -83,6 +83,21 @@ const Titres = (() => {
 
   const propre = (s) => s.replace(/\s+/g, ' ').replace(/\(\s*\)|\[\s*\]/g, '').replace(/^[\s\-–|:,._]+|[\s\-–|:,_]+$/g, '').trim();
 
+  // Nom de fichier brut : « The.Cat.In.The.Hat.2026.MULTi.VF2.1080p.WEB.H264-SUPPLY » → « The Cat In The Hat », 2026, et ses mentions.
+  const FICHIER = '(?:MULTi|TRUEFRENCH|FRENCH|VOSTFR|SUBFRENCH|VFF|VFQ|VF2|VFI|VF|VOST|2160p|1080p|720p|480p|UHD|4K|4KLIGHT|HDLIGHT|HDR(?:10)?|WEB(?:[ -]?(?:DL|RIP))?|BLU-?RAY|BDRIP|BRRIP|DVDRIP|HDRIP|HDTV|REMUX|PROPER|REPACK|CUSTOM|EXTENDED|[xh][ .]?26[45]|HEVC|HDCAM|CAM|HDTS|TS|TELESYNC)';
+  const SURS_FICHIER = '(?:TRUEFRENCH|2160p|1080p|720p|480p|WEB[ -]?(?:DL|RIP)|BLU-?RAY|BDRIP|BRRIP|DVDRIP|HDRIP|HDTV|[xh][ .]?26[45])';
+  const APRES_ANNEE = new RegExp(`^(\\S.*?)[ ([]+((?:19|20)\\d{2})[)\\]]?[ ]+(?:(?!(?:19|20)\\d{2} )[A-Za-z0-9-]+[ ]+){0,2}?(?=${FICHIER}(?:[ -]|$))`, 'i');
+  const SANS_ANNEE = new RegExp(`^(\\S.*?)[ ]+(?=(?:(?:MULTi|FRENCH|VOSTFR|VFF|VFQ|VF2|VFI|VF)[ ]+)*${SURS_FICHIER}(?:[ -]|$))`, 'i');
+  function nomDeFichier(s, note) {
+    const points = !/\s/.test(s) && (s.match(/[._]/g) || []).length > 1 && /\p{L}{3}/u.test(s);
+    if (points) s = s.replace(/\.(?:mkv|mp4|avi|m4v)$/i, '').replace(/[._]+/g, ' ').trim();
+    const a = APRES_ANNEE.exec(s), b = a || SANS_ANNEE.exec(s);
+    // Dans un nom écrit normalement, il faut une mention franchement technique : « Titre (2024) VF » suit son chemin habituel.
+    if (!b || (!points && !new RegExp(`(?:^|[ -])${SURS_FICHIER}(?:[ -]|$)`, 'i').test(s.slice(b[0].length)))) return points ? { s, annee: '' } : null;
+    for (const mot of s.slice(b[0].length).replace(/-[A-Za-z0-9]+$/, '').split(/[ -]+/)) { const k = cle(mot); if (/^MULTI/.test(k)) note('MULTI'); else if (k && estCode(k)) note(k); }
+    return { s: b[1], annee: a ? a[2] : '' };
+  }
+
   // Film ou série : titre, année, version (langue et qualité).
   function analyser(brut, anneeConnue) {
     let s = String(brut || '').normalize('NFKC').replace(/\s+/g, ' ').trim();
@@ -91,12 +106,18 @@ const Titres = (() => {
     s = enleverPrefixes(s, note);
     let annee = String(anneeConnue || '');
     let queue = '';
+    const fichier = nomDeFichier(s, note);
+    if (fichier) { s = fichier.s; annee = fichier.annee || annee; }
     const a = [...s.matchAll(/[([]\s*((?:19|20)\d{2})\s*[)\]]/g)].pop();
     if (a) { annee = a[1]; queue = s.slice(a.index + a[0].length); s = s.slice(0, a.index); }
     else {
       const b = /\s[-–]\s*((?:19|20)\d{2})\s*$/.exec(s);
       if (b) { annee = b[1]; s = s.slice(0, b.index); }
       else if (annee && new RegExp(`\\s${annee}$`).test(s) && s.length > 6) s = s.slice(0, -5);
+      else if (!annee) { // « Oeil pour oeil 2026 » : une année toute récente en fin de nom est celle du film ; « Blade Runner 2049 » reste un titre
+        const c = /\s((?:20)\d{2})$/.exec(s), an = new Date().getFullYear();
+        if (c && Number(c[1]) >= an - 3 && Number(c[1]) <= an + 1 && c.index > 1) { annee = c[1]; s = s.slice(0, c.index); }
+      }
     }
     // Après l'année ne restent que des mentions ; avant, on ne retire que ce qui est entre crochets ou franchement technique.
     const reste = [];
@@ -119,7 +140,7 @@ const Titres = (() => {
       s = s.slice(0, m.index);
     }
     let titre = propre(s + (reste.length ? ' ' + reste.join(' ') : '')) || propre(String(brut || ''));
-    titre = casseTitre(titre).replace(/\s+([,.])/g, '$1').replace(/(\S)\s*:\s+/g, '$1 : ');
+    titre = casseTitre(titre).replace(/\s+([,.])/g, '$1').replace(/(\p{L}|\p{N})-\s+(?=\S)/gu, '$1 : ').replace(/(\S)\s*:\s+/g, '$1 : ');
     const langues = codes.filter(estLangue).map((c) => LANGUES[c]);
     // « FR - … VOST » : le code de tête dit seulement que le rayon est français.
     const langue = langues.includes('VOST') ? 'VOST' : langues.includes('Multi') ? 'Multi' : langues.includes('VFQ') ? 'VFQ' : langues[0] || '';

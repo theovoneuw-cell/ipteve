@@ -131,7 +131,7 @@ function toast(texte, action) {
 // Les affiches de TMDB existent en plusieurs tailles : on demande la bonne plutôt qu'un original dix fois trop lourd.
 const sized = (u, w) => u.replace(/(\/\/image\.tmdb\.org\/t\/p\/)(?:original|w\d+(?:_and_h\d+\w*)?)\//, `$1${w}/`);
 // Image qui apparaît une fois prête. Si l'adresse est morte, on essaie les suivantes, puis le titre prend la place.
-const nue = (box) => { box.classList.add('nue'); if (box.dataset.nom && !box.querySelector('.epele')) box.append(h('span', { class: 'epele' }, box.dataset.nom)); };
+const nue = (box) => { box.classList.add('nue'); if (box.dataset.nom && !box.querySelector('.epele')) box.append(h('span', { class: 'epele' }, box.dataset.nom)); box.dispatchEvent(new Event('nue')); };
 function picture(box, src, size, ...secours) {
   const essais = [...new Set([src && sized(src, size), src, ...secours].filter(Boolean))];
   if (!essais.length) { nue(box); return null; }

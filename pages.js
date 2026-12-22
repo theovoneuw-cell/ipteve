@@ -211,6 +211,10 @@ const abandonner = (cartes) => { for (const c of cartes) { const f = abandons.ge
 function carte(g, { bande } = {}) {
   // Le moins d'éléments possible : iOS repasse chaque calque en revue à chaque cran de défilement.
   const tuile = h('span', { class: bande ? 'tuile entame' : 'tuile', 'data-nom': g.name });
+  // Pas d'affiche, ou une adresse morte : une couleur et le nom, puis l'affiche de la fiche si elle existe.
+  tuile.addEventListener('nue', () => SansAffiche.habiller(tuile, g.name, g.v[0].key, () => Infos.of(pickVersion(g)).then((i) => i.posters.find((u) => u !== g.icon)), (u) => {
+    g.icon = u; tuile.classList.remove('nue'); tuile.querySelector('.epele').remove(); affiche(tuile, u, 'w342');
+  }), { once: true });
   const abandon = affiche(tuile, g.icon, 'w342');
   let sous = [g.year, g.seul].filter(Boolean).join(', ');
   if (bande) {
@@ -358,7 +362,7 @@ function couleursDe(onglet) {
 
 // ---------- Accueil Films et Séries ----------
 
-const recents = (mode, n) => { const out = []; for (const g of ordre(mode, null, 'ajout')) { if (!g.adulte) out.push(g); if (out.length === n) break; } return out; };
+const recents = (mode, n) => { const out = []; for (const g of ordre(mode, null, 'ajout')) { if (!g.adulte && g.icon) out.push(g); if (out.length === n) break; } return out; }; // sans affiche, un titre attend dans la liste complète
 // Films ou séries récents, bien notés, en français si possible.
 function aLaUne(mode, n) {
   const bons = [], autres = [];

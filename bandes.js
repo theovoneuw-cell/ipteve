@@ -54,6 +54,30 @@ const Couleurs = {
   poser(el, hex) { el.style.setProperty('--c', hex); el.style.setProperty('--e', this.encre(hex)); return el; },
 };
 
+// ---------- Films sans affiche ----------
+// Leur case prend une couleur et porte leur nom. Quand elle reste à l'écran, on demande l'affiche à la fiche du titre :
+// deux demandes à la fois, quatre-vingts au plus par ouverture de l'appli, jamais deux fois pour le même titre.
+
+const SansAffiche = {
+  file: [], encours: 0, reste: 80, vus: new Set(), par: new WeakMap(), oeil: null,
+  // « trouver » rend l'adresse de l'affiche, ou rien ; « poser » la met à l'écran.
+  habiller(box, nom, cle, trouver, poser) {
+    Couleurs.poser(box, Couleurs.de(nom));
+    if (!trouver || this.vus.has(cle)) return;
+    if (!this.oeil) this.oeil = new IntersectionObserver((es) => { for (const x of es) { const d = this.par.get(x.target); if (!d) continue; clearTimeout(d.t); if (x.isIntersecting) d.t = setTimeout(() => { this.oeil.unobserve(x.target); this.file.push(d); this.suite(); }, 500); } });
+    this.par.set(box, { box, cle, trouver, poser });
+    this.oeil.observe(box);
+  },
+  suite() {
+    while (this.encours < 2 && this.file.length && this.reste > 0) {
+      const d = this.file.pop();
+      if (!d.box.isConnected || this.vus.has(d.cle)) continue;
+      this.vus.add(d.cle); this.encours++; this.reste--;
+      d.trouver().then((u) => { if (u) d.poser(u); }).catch(() => {}).finally(() => { this.encours--; this.suite(); });
+    }
+  },
+};
+
 // ---------- Chaînes ----------
 
 const CHAINE_NUE = /\s+(?:U?HD\+?|FHD|4K|SD|HEVC|H\.?265|RAW)\b.*$/i;
