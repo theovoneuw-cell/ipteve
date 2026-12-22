@@ -151,7 +151,7 @@ video.addEventListener('play', () => { if (L.reveil) return; L.reposer(false); i
 // Une minute de pause : la connexion est rendue.
 L.patienter = () => { clearTimeout(L.pauseTimer); if (L.o) L.pauseTimer = setTimeout(() => { if (video.paused) { L.reposer(true); Relais.rendre(); } }, 60000); };
 video.addEventListener('pause', () => { if (L.reveil) return; L.el.classList.remove('joue'); L.montrer(true); L.noter(true); L.mediaEtat(); L.patienter(); });
-video.addEventListener('playing', () => { clearTimeout(L.pauseTimer); L.souci = null; L.dire(''); if (L.reveil) { L.reveil = false; return; } if (!L.parti) L.prevenir(); L.parti = true; L.leverRideau(); L.essaisDirect = 0; L.montrer(); });
+video.addEventListener('playing', () => { clearTimeout(L.pauseTimer); L.souci = null; L.dire(''); if (L.reveil) { L.reveil = false; return; } if (!L.parti) L.prevenir(); L.parti = L.dejaVu = true; L.leverRideau(); L.essaisDirect = 0; L.montrer(); });
 video.addEventListener('waiting', () => { if (L.o && !L.souci) L.patienterImage(); });
 video.addEventListener('seeked', () => { L.vise = null; L.peindre(); if (video.readyState >= 3 && !L.souci) L.dire(''); L.lancer(); });
 video.addEventListener('loadedmetadata', () => L.caler());
@@ -211,6 +211,7 @@ L.installer = (i) => {
   L.infos = i;
   L.duree = i.duree || L.duree;
   L.son = i.son;
+  if (i.l && i.h) L.scene.style.setProperty('--r', (i.l / i.h).toFixed(4));
   if (!i.son && i.sons.length) toast(`Le son de ce fichier est en ${i.sons[0].codec}, que l’iPhone ne sait pas lire.`);
   // Sous-titres : le choix précédent ; sinon seulement les « forcés » français (dialogues étrangers).
   const fr = (p) => /^(fr|fre|fra)\b/i.test(p.langue), force = (p) => p.force || /forc/i.test(p.nom), voulu = store.get('sous-titres', '');
@@ -273,7 +274,7 @@ L.verser = () => {
     if (n < 0) continue;
     if (!b) { L.file = L.file.filter((q) => q[0] !== k); continue; }
     try { b.appendBuffer(L.file[n][1]); L.file.splice(n, 1); } catch (e) {
-      if (e.name !== 'QuotaExceededError') { console.warn('versement', e); L.panne(); return; }
+      if (e.name !== 'QuotaExceededError') { console.warn('versement', e); if (!video.error) L.panne(String(e)); return; } // déjà en erreur : l'évènement « error » s'en charge
       // Mémoire vidéo pleine : on oublie ce qui est déjà vu, et on réessaie un peu plus tard.
       const avant = video.currentTime - 8;
       if (avant > 1 && b.buffered.length && b.buffered.start(0) < avant) b.remove(0, avant); else { clearTimeout(L.attentePlace); L.attentePlace = setTimeout(() => L.verser(), 1000); return; }
@@ -380,11 +381,14 @@ L.prevenir = () => {
   if (navigator.audioSession && navigator.audioSession.type === 'transient' && une('vu-silencieux', 'Pas de son ? Désactivez le mode silencieux de l’iPhone.')) return;
   if (APPLI && L.el.classList.contains('couche')) une('vu-tourner', 'Tournez l’iPhone : l’heure et la batterie disparaissent.');
 };
+L.autreVersion = () => {
+  const autres = L.o.g && L.o.genre === 'film' ? L.o.g.v.filter((x) => x !== L.o.v) : [];
+  return autres.length ? [['Essayer une autre version', () => choisir('Version', autres.map((x) => ({ nom: x.version || 'Standard', faire: () => Lecteur.film(L.o.g, x, L.position()) })))]] : [];
+};
 // Le moteur renonce : on dit pourquoi, et on propose ce qui peut marcher.
 L.refus = (m) => {
   console.warn('refus', m.code, m.format, m.texte);
-  const autres = L.o.g && L.o.genre === 'film' ? L.o.g.v.filter((x) => x !== L.o.v) : [];
-  const autre = autres.length ? [['Essayer une autre version', () => choisir('Version', autres.map((x) => ({ nom: x.version || 'Standard', faire: () => Lecteur.film(L.o.g, x, L.position()) })))]] : [];
+  const autre = L.autreVersion();
   const fermer = ['Fermer', () => Lecteur.fermer()];
   if (m.code === 404 || m.code === 410) L.dire('Ce titre n’existe plus chez votre fournisseur.', false, ...autre, fermer);
   else if (m.format === 'lecture' || m.format === 'inconnu' || m.format === 'fragments') L.natif();
@@ -402,12 +406,16 @@ L.natif = () => {
   if (t) video.addEventListener('loadedmetadata', () => { video.currentTime = t; }, { once: true });
   if (L.veutLire) video.play().catch(() => {});
 };
-L.panne = () => {
+L.panne = (texte) => {
   const o = L.o;
   if (o.genre === 'direct') { L.panneDirect(); return; }
   if (L.modeNatif) { L.dire('L’iPhone ne sait pas lire ce fichier.', false, ['Fermer', () => Lecteur.fermer()]); return; }
-  console.warn('panne', video.error && video.error.message);
-  if ((L.pannes = (L.pannes || 0) + 1) > 2) { L.dire('L’iPhone n’arrive pas à lire ce passage.', false, ['Continuer plus loin', () => { L.pannes = 0; L.ouvrirFilm(L.position() + 15); }], ['Fermer', () => Lecteur.fermer()]); return; }
+  // Ce que l'iPhone a refusé, gardé dans le téléphone pour pouvoir le comprendre ensuite (ni adresse, ni identifiant).
+  const i = L.infos, son = i && i.sons.find((p) => p.id === L.son), b = video.buffered;
+  const note = { le: Date.now(), cle: o.cle, t: Math.round(L.position() * 10) / 10, vue: Boolean(L.dejaVu), erreur: texte || (video.error ? `${video.error.code} ${video.error.message}` : ''), video: i && i.mimeV, son: son ? `${son.codec} ${son.canaux}` : '', prets: b.length ? [b.start(0), b.end(b.length - 1)] : [] };
+  console.warn('panne', JSON.stringify(note));
+  store.set('pannes', [...store.get('pannes', []), note].slice(-12));
+  if ((L.pannes = (L.pannes || 0) + 1) > 2) { L.dire(L.dejaVu ? 'L’iPhone n’arrive pas à lire ce passage.' : 'L’iPhone n’arrive pas à lire ce fichier.', false, ['Continuer plus loin', () => { L.pannes = 0; L.ouvrirFilm(L.position() + 15); }], ...L.autreVersion(), ['Fermer', () => Lecteur.fermer()]); return; }
   L.ouvrirFilm(L.position());
 };
 L.relancer = () => { L.pannes = 0; if (L.o.genre === 'direct') L.ouvrirDirect(); else L.ouvrirFilm(L.position()); };
@@ -563,7 +571,7 @@ L.entrer = (o) => {
   const dedans = !L.el.hidden;
   if (L.o) L.noter(true);
   clearTimeout(L.pauseTimer);
-  L.o = o; L.tour++; L.veutLire = true; L.pannes = 0; L.souci = null; L.suite.hidden = true; L.valide = false; L.autreVoie = false;
+  L.o = o; L.tour++; L.veutLire = true; L.pannes = 0; L.dejaVu = false; L.souci = null; L.suite.hidden = true; L.valide = false; L.autreVoie = false;
   if (!Telechargements.fini(o.cle)) { Relais.prendre(); Telechargements.ceder(); }
   L.reveil = false; figes = 0;
   L.reglerSon();

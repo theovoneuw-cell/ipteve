@@ -414,8 +414,9 @@ img.net { transition: none !important; }
 .scene video { --b: max(0px, var(--camera) - 9px); --m: clamp(0px, (var(--r, 1.7778) * 100cqh - 100cqw + 2 * var(--camera)) * 999, var(--b)); position: absolute; top: 0; left: var(--m); width: calc(100% - var(--m)); height: 100%; object-fit: contain; background: #000; }
 .camera-d .scene video { left: 0; }
 .couche .scene video { --b: var(--sg); }
+/* « Remplir l'écran » s'arrête aussi à la caméra : la cartouche noire d'iOS (partage de connexion, minuteur…) s'allonge à cet endroit et la page ne peut pas l'ôter. */
+.zoom .scene video { --m: var(--b); object-fit: cover; }
 .enhaut .scene video { --m: 0px; }
-.zoom .scene video { --m: 0px; object-fit: cover; }
 .panneau { display: none; }
 .enhaut .panneau { display: block; position: absolute; left: 0; right: 0; bottom: 0; top: calc(env(safe-area-inset-top, 0px) + 56.25vw); overflow: hidden auto; overscroll-behavior: contain; background: var(--bg); padding-bottom: calc(20px + var(--pied)); scrollbar-width: none; }
 .panneau::-webkit-scrollbar { display: none; }
